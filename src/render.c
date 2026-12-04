@@ -1,0 +1,407 @@
+#include "game.h"
+#include "rlgl.h"
+#include <math.h>
+
+/* ---------- drawing ----------
+   Everything is drawn from shapes; there are no image files. */
+
+#define C_BACK_TOP  (Color){ 24, 17, 14, 255 }
+#define C_BACK_LOW  (Color){ 40, 27, 20, 255 }
+#define C_EARTH     (Color){ 141, 92, 54, 255 }
+#define C_EARTH_DK  (Color){ 108, 68, 40, 255 }
+#define C_EARTH_LT  (Color){ 168, 116, 72, 255 }
+#define C_GRASS     (Color){ 104, 168, 74, 255 }
+#define C_ROCK      (Color){ 96, 100, 112, 255 }
+#define C_ROCK_LT   (Color){ 134, 138, 150, 255 }
+#define C_ROCK_DK   (Color){ 66, 68, 80, 255 }
+#define C_ROOT      (Color){ 206, 168, 112, 255 }
+#define C_EXIT      (Color){ 255, 214, 92, 255 }
+#define C_VINE      (Color){ 88, 156, 76, 255 }
+#define C_LEAF      (Color){ 120, 190, 90, 255 }
+#define C_TURNIP    (Color){ 244, 236, 240, 255 }
+#define C_PURPLE    (Color){ 176, 84, 176, 255 }
+#define C_SKIN      (Color){ 232, 184, 142, 255 }
+#define C_HAIR      (Color){ 92, 58, 36, 255 }
+#define C_SHIRT     (Color){ 72, 152, 224, 255 }
+#define C_TROUSERS  (Color){ 208, 196, 164, 255 }
+#define C_BOOT      (Color){ 150, 96, 58, 255 }
+#define C_HELMET    (Color){ 250, 204, 48, 255 }
+#define C_STOAT     (Color){ 244, 236, 218, 255 }
+#define C_STOAT_DK  (Color){ 60, 44, 40, 255 }
+#define C_INK       (Color){ 20, 14, 10, 255 }
+
+static unsigned Hash(int x, int y, int k) {
+    unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^ (unsigned)k * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    return h ^ (h >> 15);
+}
+
+static void Centered(const char *text, int cx, int y, int size, Color c) {
+    DrawText(text, cx - MeasureText(text, size) / 2, y, size, c);
+}
+
+static bool LooksSolid(const Game *g, int x, int y) {
+    if (y < 0 || x < 0 || x >= COLS) return false;
+    int t = g->tile[y][x];
+    return t == T_EARTH || t == T_ROCK || t == T_LOOSE;
+}
+
+/* Loose earth is drawn by this same routine, so nothing gives it away. */
+static void DrawEarth(const Game *g, int tx, int ty) {
+    int px = tx * TILE, py = ty * TILE;
+    DrawRectangle(px, py, TILE, TILE, C_EARTH);
+    DrawRectangle(px, py + TILE - 5, TILE, 5, C_EARTH_DK);
+    for (int k = 0; k < 6; k++) {
+        unsigned h = Hash(tx, ty, k);
+        int sx = px + 3 + (int)(h % 32), sy = py + 8 + (int)((h >> 8) % 24), s = 2 + (int)((h >> 16) % 3);
+        DrawRectangle(sx, sy, s, s, k % 2 ? C_EARTH_LT : C_EARTH_DK);
+    }
+    if (!LooksSolid(g, tx, ty - 1)) {
+        DrawRectangle(px, py, TILE, 5, C_GRASS);
+        for (int k = 0; k < 4; k++) {
+            int bx = px + 3 + (int)(Hash(tx, ty, 20 + k) % 34);
+            DrawRectangle(bx, py + 5, 2, 3, C_GRASS);
+        }
+    }
+}
+
+static void DrawRock(int tx, int ty) {
+    int px = tx * TILE, py = ty * TILE;
+    DrawRectangle(px, py, TILE, TILE, C_ROCK_DK);
+    DrawRectangleRounded((Rectangle){ px + 1, py + 1, TILE - 2, TILE - 2 }, 0.3f, 6, C_ROCK);
+    DrawRectangleRounded((Rectangle){ px + 4, py + 4, TILE - 16, 6 }, 0.9f, 6, C_ROCK_LT);
+    unsigned h = Hash(tx, ty, 3);
+    int cx = px + 8 + (int)(h % 20), cy = py + 16 + (int)((h >> 8) % 12);
+    DrawLineEx((Vector2){ cx, cy }, (Vector2){ cx + 7, cy + 5 }, 2, C_ROCK_DK);
+    DrawLineEx((Vector2){ cx + 7, cy + 5 }, (Vector2){ cx + 5, cy + 11 }, 2, C_ROCK_DK);
+}
+
+static void DrawLadder(int tx, int ty, Color c) {
+    int px = tx * TILE, py = ty * TILE;
+    DrawRectangle(px + 8, py, 4, TILE, c);
+    DrawRectangle(px + 28, py, 4, TILE, c);
+    for (int k = 0; k < 4; k++) DrawRectangle(px + 8, py + 4 + k * 10, 24, 3, c);
+}
+
+static void DrawVine(int tx, int ty) {
+    int px = tx * TILE, py = ty * TILE;
+    DrawRectangle(px, py + 6, TILE, 3, C_VINE);
+    for (int k = 0; k < 3; k++) {
+        int lx = px + 5 + (int)(Hash(tx, ty, k) % 30);
+        DrawEllipse(lx, py + 12, 2.5f, 4, C_LEAF);
+    }
+}
+
+static void DrawTurnip(float cx, float cy, float s) {      /* centre of the bulb, scale */
+    DrawEllipse((int)(cx - 5 * s), (int)(cy - 13 * s), 3 * s, 6 * s, C_VINE);
+    DrawEllipse((int)(cx + 5 * s), (int)(cy - 13 * s), 3 * s, 6 * s, C_VINE);
+    DrawEllipse((int)cx, (int)(cy - 15 * s), 3 * s, 7 * s, C_LEAF);
+    DrawTriangle((Vector2){ cx - 5 * s, cy + 6 * s }, (Vector2){ cx, cy + 14 * s }, (Vector2){ cx + 5 * s, cy + 6 * s }, C_TURNIP);
+    DrawCircleV((Vector2){ cx, cy }, 9 * s, C_PURPLE);
+    DrawCircleV((Vector2){ cx, cy + 3 * s }, 7.5f * s, C_TURNIP);
+    DrawCircleV((Vector2){ cx - 3 * s, cy + 1 * s }, 1.6f * s, WHITE);
+}
+
+/* how the body is held */
+enum { POSE_WALK, POSE_HANG, POSE_FALL, POSE_DIG, POSE_TRAPPED, POSE_CLIMB };
+
+/* An arm or a leg: two straight pieces from `from`, each at an angle measured from straight down
+   (positive is forwards, the way the man faces). Returns where the hand or foot ends up. */
+static Vector2 Limb(Vector2 from, float a1, float len1, float a2, float len2, int face, float thick, Color upper, Color lower) {
+    Vector2 mid = { from.x + sinf(a1) * len1 * face, from.y + cosf(a1) * len1 };
+    Vector2 end = { mid.x + sinf(a2) * len2 * face, mid.y + cosf(a2) * len2 };
+    DrawLineEx(from, mid, thick, upper);
+    DrawCircleV(mid, thick / 2, upper);
+    DrawLineEx(mid, end, thick, lower);
+    DrawCircleV(end, thick / 2, lower);
+    return end;
+}
+
+static void Boot(Vector2 foot, int face, Color c) {
+    DrawCircleV(foot, 2.4f, c);
+    DrawLineEx(foot, (Vector2){ foot.x + face * 3.5f, foot.y + 0.6f }, 3.6f, c);
+}
+
+/* The digger: a man in a hard hat. `anim` counts tiles travelled, and two strides fit in a tile;
+   `run` is 0 standing still and 1 at full stride, so he eases in and out of the run. */
+static void DrawMan(float x, float y, int face, float anim, float run, int pose, float alpha) {
+    Color skin = Fade(C_SKIN, alpha), shirt = Fade(C_SHIRT, alpha), legs = Fade(C_TROUSERS, alpha), boot = Fade(C_BOOT, alpha);
+    Color hat = Fade(C_HELMET, alpha), ink = Fade(C_INK, alpha);
+    float ph = anim * 2 * PI, s = sinf(ph);
+    float cx = x + TILE / 2;
+    bool back = pose == POSE_CLIMB;     /* on a root he is seen from behind */
+    float bob = 0, lean = 0, drop = 0;
+    if (pose == POSE_WALK) { bob = -fabsf(s) * 1.6f * run; lean = face * 1.6f * run; }
+    if (pose == POSE_HANG) drop = 4;
+    if (pose == POSE_DIG) lean = face * 2.5f;
+    Vector2 hip = { cx, y + 23 + bob + drop };
+    Vector2 neck = { cx + lean, y + 13 + bob + drop };
+    Vector2 head = { cx + lean * 1.4f, y + 7.5f + bob + drop };
+
+    /* each side in turn: the far arm and leg go behind the body, the near ones in front */
+    for (int side = 0; side < 2; side++) {
+        float p = ph + side * PI, sp = sinf(p), cp = cosf(p);
+        float sgn = side ? 1 : -1;
+        if (side == 1) DrawLineEx(neck, hip, 9.5f, shirt);     /* the body goes between the two sides */
+        Vector2 foot;
+        if (pose == POSE_WALK) {
+            float thigh = 0.85f * sp * run, knee = (0.12f + 1.05f * (cp > 0 ? cp : 0)) * run;
+            foot = Limb(hip, thigh, 7, thigh - knee, 8, face, 5.2f, legs, legs);
+            float upper = -0.9f * sp * run;
+            Limb((Vector2){ neck.x, neck.y + 2 }, upper, 5.5f, upper + 0.25f + 0.95f * run, 5.5f, face, 4.0f, shirt, skin);
+        } else if (pose == POSE_CLIMB) {    /* hand over hand, foot over foot */
+            foot = Limb((Vector2){ hip.x + sgn * 2, hip.y }, sgn * 0.5f, 7, -sgn * 0.1f, 6 - 2.5f * sp, 1, 5.2f, legs, legs);
+            Limb((Vector2){ neck.x + sgn * 3, neck.y + 2 }, sgn * 1.9f, 5, PI - sgn * 0.2f, 5.5f + 2.5f * sp, 1, 4.0f, shirt, skin);
+        } else if (pose == POSE_HANG) {     /* both hands on the vine, legs swinging */
+            float swing = 0.3f * sp;
+            foot = Limb(hip, swing, 7, swing - 0.25f, 7, face, 5.2f, legs, legs);
+            Vector2 sh = { neck.x + sgn * 3, neck.y + 2 };
+            Vector2 hand = { cx + sgn * 9 + sp * 2.5f, y + 7 };
+            DrawLineEx(sh, hand, 4.0f, shirt);
+            DrawCircleV(hand, 2.2f, skin);
+        } else if (pose == POSE_FALL) {     /* arms up, legs apart */
+            float kick = sgn * 0.45f + 0.15f * sinf(ph * 3 + side);
+            foot = Limb(hip, kick, 7, kick * 0.6f, 8, 1, 5.2f, legs, legs);
+            Limb((Vector2){ neck.x + sgn * 3, neck.y + 2 }, sgn * 2.3f, 5.5f, sgn * 2.8f, 5.5f, 1, 4.0f, shirt, skin);
+        } else {                            /* digging: feet planted, both hands on the spade */
+            foot = Limb(hip, sgn * 0.35f, 7, sgn * 0.25f, 8, face, 5.2f, legs, legs);
+            Limb((Vector2){ neck.x, neck.y + 2 }, 0.5f + side * 0.3f, 5.5f, 1.0f + side * 0.2f, 5.5f, face, 4.0f, shirt, skin);
+        }
+        Boot(foot, back || pose == POSE_FALL ? (int)sgn : face, boot);
+    }
+    if (pose == POSE_DIG) {             /* the spade goes into the earth diagonally below */
+        Vector2 top = { cx + face * 8, y + 18 }, tip = { cx + face * 21, y + 40 };
+        DrawLineEx(top, tip, 2.6f, Fade(C_ROOT, alpha));
+        DrawTriangle((Vector2){ tip.x - face * 4, tip.y - 2 }, (Vector2){ tip.x + face * 3, tip.y + 7 }, (Vector2){ tip.x + face * 5, tip.y - 3 }, Fade(C_ROCK_LT, alpha));
+    }
+
+    /* head and hard hat with a lamp */
+    DrawCircleV(head, 5.6f, skin);
+    if (back) DrawCircleSector(head, 5.6f, 0, 180, 10, Fade(C_HAIR, alpha));
+    else {
+        DrawCircleV((Vector2){ head.x + face * 5.4f, head.y + 1.2f }, 1.5f, skin);      /* nose */
+        DrawCircleV((Vector2){ head.x + face * 2.4f, head.y - 0.2f }, 1.1f, ink);
+        DrawRectangleRec((Rectangle){ head.x - (face > 0 ? 5.6f : 2.2f), head.y + 0.5f, 3.4f, 3 }, Fade(C_HAIR, alpha));   /* hair at the back */
+    }
+    DrawCircleSector((Vector2){ head.x, head.y - 1.5f }, 6.4f, 180, 360, 12, hat);
+    if (back) DrawRectangleRec((Rectangle){ head.x - 7, head.y - 2.2f, 14, 2.2f }, hat);
+    else {
+        DrawRectangleRec((Rectangle){ head.x - (face > 0 ? 6.4f : 9.2f), head.y - 2.2f, 15.6f, 2.2f }, hat);
+        DrawCircleV((Vector2){ head.x + face * 5.2f, head.y - 5 }, 1.9f, Fade(WHITE, alpha));
+    }
+}
+
+static void DrawStoat(float x, float y, int face, float anim, int pose, bool gold, float alpha) {
+    float cx = x + TILE / 2;
+    float swing = sinf(anim * PI) * 4;
+    if (pose == POSE_TRAPPED) cx += sinf(anim * 2) * 2;
+    Color body = Fade(C_STOAT, alpha), dark = Fade(C_STOAT_DK, alpha);
+    /* tail with a dark tip */
+    DrawLineEx((Vector2){ cx - face * 6, y + 30 }, (Vector2){ cx - face * 15, y + 22 }, 4, body);
+    DrawLineEx((Vector2){ cx - face * 13, y + 24 }, (Vector2){ cx - face * 17, y + 19 }, 4, dark);
+    DrawRectangleRounded((Rectangle){ cx - 7 + swing, y + 34, 6, 6 }, 0.6f, 4, dark);
+    DrawRectangleRounded((Rectangle){ cx + 1 - swing, y + 34, 6, 6 }, 0.6f, 4, dark);
+    if (pose == POSE_HANG || pose == POSE_FALL || pose == POSE_TRAPPED) {
+        DrawLineEx((Vector2){ cx - 6, y + 20 }, (Vector2){ cx - 9, y + 5 }, 4, body);
+        DrawLineEx((Vector2){ cx + 6, y + 20 }, (Vector2){ cx + 9, y + 5 }, 4, body);
+    }
+    DrawRectangleRounded((Rectangle){ cx - 7, y + 14, 14, 22 }, 0.7f, 6, body);
+    DrawCircleV((Vector2){ cx - 5, y + 4 }, 3, body);
+    DrawCircleV((Vector2){ cx + 5, y + 4 }, 3, body);
+    DrawCircleV((Vector2){ cx, y + 10 }, 7.5f, body);
+    DrawCircleV((Vector2){ cx + face * 3, y + 9 }, 2, Fade((Color){ 224, 52, 52, 255 }, alpha));
+    DrawCircleV((Vector2){ cx + face * 7, y + 12 }, 1.8f, dark);
+    DrawRectangle((int)(cx - 7), (int)(y + 19), 14, 4, Fade((Color){ 200, 60, 60, 255 }, alpha));      /* scarf */
+    if (gold) DrawTurnip(cx - face * 2, y + 27, 0.55f);
+}
+
+/* Every pose side by side, enlarged: ./tunnels --poses name.png */
+void render_poses(void) {
+    static const int poses[] = { POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK, POSE_WALK,
+                                 POSE_CLIMB, POSE_CLIMB, POSE_HANG, POSE_HANG, POSE_FALL, POSE_DIG, POSE_DIG };
+    ClearBackground(C_BACK_LOW);
+    rlPushMatrix();
+    rlScalef(4, 4, 1);
+    for (int i = 0; i < 16; i++) {
+        float x = 4 + (i % 8) * 39, y = 8 + (i / 8) * 80;
+        DrawRectangle((int)x, (int)y + 40, 36, 3, C_GRASS);
+        float anim = i < 8 ? i / 16.0f : i * 0.27f;
+        DrawMan(x, y, i == 15 ? -1 : 1, anim, i == 8 ? 0 : 1, poses[i], 1);
+    }
+    rlPopMatrix();
+}
+
+static int PoseOf(const Game *g, const Body *b) {
+    if (b->falling) return POSE_FALL;
+    if (b->y >= 0 && game_tile(g, b->x, b->y, false) == T_VINE && !b->dy) return POSE_HANG;
+    if (b->dy || (b->y >= 0 && game_tile(g, b->x, b->y, false) == T_ROOT && !b->dx)) return POSE_CLIMB;
+    return POSE_WALK;
+}
+
+void render_world(const Game *g, bool banners) {
+    DrawRectangleGradientV(0, 0, SCREEN_W, ROWS * TILE, C_BACK_TOP, C_BACK_LOW);
+    for (int k = 0; k < 90; k++) {      /* pebbles in the dark */
+        unsigned h = Hash(k, g->level, 99);
+        DrawRectangle((int)(h % SCREEN_W), (int)((h >> 12) % (ROWS * TILE)), 3, 2, (Color){ 58, 42, 32, 255 });
+    }
+    float pulse = 0.5f + 0.5f * sinf(g->time * 5);
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++) {
+            int px = x * TILE, py = y * TILE;
+            switch (g->tile[y][x]) {
+            case T_EARTH:
+                if (g->hole[y][x] > 0) {
+                    /* a hole crumbles open, then fills from the bottom in its last moments */
+                    float opening = 1 - (HOLE_TIME - g->hole[y][x]) / DIG_TIME;
+                    float closing = 1 - g->hole[y][x] / 1.5f;
+                    float f = opening > closing ? opening : closing;
+                    if (f > 0) {
+                        int hgt = (int)(f * TILE);
+                        DrawRectangle(px, py + TILE - hgt, TILE, hgt, closing > 0 ? C_EARTH_DK : C_EARTH);
+                    }
+                    DrawRectangle(px, py, 3, TILE, C_EARTH_DK);
+                    DrawRectangle(px + TILE - 3, py, 3, TILE, C_EARTH_DK);
+                } else DrawEarth(g, x, y);
+                break;
+            case T_LOOSE: DrawEarth(g, x, y); break;
+            case T_ROCK: DrawRock(x, y); break;
+            case T_ROOT: DrawLadder(x, y, C_ROOT); break;
+            case T_VINE: DrawVine(x, y); break;
+            case T_HIDDEN:
+                if (g->revealed) {
+                    DrawRectangle(px + 4, py, TILE - 8, TILE, Fade(C_EXIT, 0.10f + 0.12f * pulse));
+                    DrawLadder(x, y, C_EXIT);
+                }
+                break;
+            }
+        }
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++)
+            if (g->gold[y][x]) DrawTurnip(x * TILE + TILE / 2, y * TILE + 25, 1);
+
+    for (int i = 0; i < g->numGuards; i++) {
+        const Guard *gd = &g->guards[i];
+        const Body *b = &gd->b;
+        float alpha = gd->respawn > 0 ? 1 - gd->respawn / 1.2f : 1;
+        DrawStoat((b->x + b->dx * b->t) * TILE, (b->y + b->dy * b->t) * TILE, b->face, b->anim,
+                  gd->trapped ? POSE_TRAPPED : PoseOf(g, b), gd->hasGold, alpha);
+    }
+
+    const Body *p = &g->player;
+    float x = (p->x + p->dx * p->t) * TILE, y = (p->y + p->dy * p->t) * TILE;
+    if (g->state == ST_DEAD) {
+        float k = g->stateTime / 1.6f;
+        if ((int)(g->stateTime * 14) % 2 == 0) DrawMan(x, y, p->face, g->time * 2, 0, POSE_FALL, 1 - k);
+        for (int s = 0; s < 6; s++) {   /* a puff of soil */
+            float a = s * PI / 3 + 0.4f;
+            DrawCircleV((Vector2){ x + 20 + cosf(a) * 46 * k, y + 20 + sinf(a) * 46 * k }, 4 * (1 - k), C_EARTH_LT);
+        }
+    } else if (g->state == ST_OVER) {
+    } else {
+        int pose = g->digBusy > 0 ? POSE_DIG : PoseOf(g, p);
+        DrawMan(x, y, pose == POSE_DIG ? g->digDir : p->face, p->anim, p->run, pose, 1);
+    }
+
+    if (!banners) return;
+    if (g->state == ST_READY) {
+        DrawRectangle(0, 286, SCREEN_W, 68, Fade(BLACK, 0.6f));
+        Centered(TextFormat("LEVEL %d   %s", g->level + 1 + g->lap * NUM_LEVELS, LEVELS[g->level].name), SCREEN_W / 2, 296, 30, RAYWHITE);
+        Centered("move or dig to begin", SCREEN_W / 2, 332, 10, C_EXIT);
+    } else if (g->state == ST_CLEAR) {
+        DrawRectangle(0, 286, SCREEN_W, 68, Fade(BLACK, 0.6f));
+        Centered("OUT INTO THE DAYLIGHT", SCREEN_W / 2, 296, 30, C_EXIT);
+        Centered("+1000 and an extra life", SCREEN_W / 2, 332, 10, RAYWHITE);
+    } else if (g->state == ST_DEAD) {
+        Centered(g->msg, SCREEN_W / 2, 310, 20, RAYWHITE);
+    }
+}
+
+void render_hud(const Game *g, int best) {
+    int y = ROWS * TILE;
+    DrawRectangle(0, y, SCREEN_W, SCREEN_H - y, C_INK);
+    DrawRectangle(0, y, SCREEN_W, 2, C_EARTH_DK);
+    DrawText("SCORE", 24, y + 12, 10, C_ROOT);
+    DrawText(TextFormat("%06d", g->score), 24, y + 26, 30, RAYWHITE);
+    DrawText("BEST", 180, y + 12, 10, C_ROOT);
+    DrawText(TextFormat("%06d", best > g->score ? best : g->score), 180, y + 26, 30, GRAY);
+
+    DrawText("LIVES", 360, y + 12, 10, C_ROOT);
+    int shown = g->lives > 8 ? 8 : g->lives;
+    for (int i = 0; i < shown; i++) {
+        DrawCircleSector((Vector2){ 372 + i * 26, y + 46 }, 10, 180, 360, 12, C_HELMET);
+        DrawRectangle(361 + i * 26, y + 45, 22, 3, C_HELMET);
+    }
+    if (g->lives > 8) DrawText(TextFormat("+%d", g->lives - 8), 362 + 8 * 26, y + 32, 20, C_HELMET);
+
+    DrawText("TURNIPS LEFT", 640, y + 12, 10, C_ROOT);
+    DrawTurnip(652, y + 44, 0.8f);
+    DrawText(g->goldLeft ? TextFormat("%d", g->goldLeft) : "climb out!", 672, y + 28, 30, g->goldLeft ? RAYWHITE : C_EXIT);
+
+    const char *name = TextFormat("LEVEL %d   %s", g->level + 1 + g->lap * NUM_LEVELS, LEVELS[g->level].name);
+    DrawText(name, SCREEN_W - 24 - MeasureText(name, 20), y + 30, 20, RAYWHITE);
+    Centered("Arrows / WASD move     Z X dig left, right     R restart level (costs a life)     P pause     M sound     F full screen     Esc menu",
+             SCREEN_W / 2, y + 64, 10, GRAY);
+}
+
+void render_overlay(const char *title, const char *sub) {
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, Fade(BLACK, 0.6f));
+    Centered(title, SCREEN_W / 2, 280, 60, RAYWHITE);
+    Centered(sub, SCREEN_W / 2, 360, 20, C_EXIT);
+}
+
+void render_menu(int best, int startLevel) {
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, Fade(BLACK, 0.72f));
+    Centered("TURNIP TUNNELS", SCREEN_W / 2, 90, 80, C_EXIT);
+    Centered("Dig up every turnip, keep clear of the stoats, and climb out of the top.", SCREEN_W / 2, 186, 20, RAYWHITE);
+    DrawTurnip(SCREEN_W / 2 - 420, 130, 3);
+    DrawTurnip(SCREEN_W / 2 + 420, 130, 3);
+
+    Centered("ENTER  or  SPACE   start digging", SCREEN_W / 2, 250, 30, RAYWHITE);
+    Centered(TextFormat("<   start at level %d: %s   >", startLevel + 1, LEVELS[startLevel].name), SCREEN_W / 2, 296, 20, C_ROOT);
+
+    static const char *keys[][2] = {
+        { "Arrows  or  W A S D", "walk, climb roots, swing along vines; Down lets go of a vine" },
+        { "Z  or  Q", "dig the earth below and to the left" },
+        { "X  or  E", "dig the earth below and to the right" },
+        { "R", "stuck? restart the level, at the cost of a life" },
+        { "P", "pause" },
+        { "M", "sound on or off" },
+        { "F", "full screen or a window" },
+        { "Esc", "back to this menu; from here, quit" },
+        { "Gamepad", "D-pad or stick to move, shoulder buttons or X / B to dig, Start to pause" },
+    };
+    for (int i = 0; i < 9; i++) {
+        int y = 356 + i * 28;
+        DrawText(keys[i][0], SCREEN_W / 2 - 250 - MeasureText(keys[i][0], 20), y, 20, C_HELMET);
+        DrawText(keys[i][1], SCREEN_W / 2 - 220, y, 20, RAYWHITE);
+    }
+    Centered("Holes close after a few seconds. Do not be in one. A trapped stoat makes a fine bridge.", SCREEN_W / 2, 628, 20, C_LEAF);
+    if (best > 0) Centered(TextFormat("best score %d", best), SCREEN_W / 2, 668, 20, GRAY);
+}
+
+/* The app icon: the digger and a turnip underground, 1024px. */
+void render_icon(const char *path) {
+    const int N = 1024;
+    RenderTexture2D rt = LoadRenderTexture(N, N);
+    Rectangle tile = { 100, 100, 824, 824 };               /* macOS icon grid: 824px tile on a 1024 canvas */
+    BeginTextureMode(rt);
+    ClearBackground(BLANK);
+    DrawRectangleRounded(tile, 0.45f, 32, C_EARTH);
+    BeginScissorMode(0, 0, N, 700);
+    DrawRectangleRounded(tile, 0.45f, 32, C_BACK_LOW);
+    EndScissorMode();
+    DrawRectangle(100, 700, 824, 26, C_GRASS);
+    rlPushMatrix();
+    rlTranslatef(230, 300, 0);
+    rlScalef(10, 10, 1);
+    DrawMan(0, 0, 1, 0.07f, 1, POSE_WALK, 1);
+    rlPopMatrix();
+    DrawTurnip(700, 570, 9);
+    EndTextureMode();
+    Image img = LoadImageFromTexture(rt.texture);
+    ImageFlipVertical(&img);
+    ExportImage(img, path);
+    UnloadImage(img);
+    UnloadRenderTexture(rt);
+}
