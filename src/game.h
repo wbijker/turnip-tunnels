@@ -11,6 +11,7 @@
 #define ROWS 16
 #define TILE 40
 #define MAX_GUARDS 6
+#define MAX_PLAYERS 2
 
 #define START_LIVES 5
 #define PLAYER_SPEED 4.8f       /* tiles a second */
@@ -32,6 +33,9 @@ enum {
 };
 
 enum { ST_READY, ST_PLAY, ST_DEAD, ST_CLEAR, ST_OVER };
+
+/* why the last life was lost */
+enum { WHY_NONE, WHY_BURIED, WHY_CAUGHT, WHY_GAVE_UP };
 
 enum {
     SFX_GOLD = 1, SFX_DIG = 2, SFX_TRAP = 4, SFX_DIE = 8, SFX_CLEAR = 16,
@@ -58,6 +62,13 @@ typedef struct {
 
 typedef struct {
     Body b;
+    float digBusy;              /* > 0 while the spade is out */
+    int digDir, digWant;
+    float digWantTime;
+} Digger;
+
+typedef struct {
+    Body b;
     bool trapped;               /* stuck in a dug hole */
     float trapTime;
     bool hasGold;
@@ -70,10 +81,8 @@ typedef struct {
     unsigned char tile[ROWS][COLS];
     float hole[ROWS][COLS];     /* > 0: this earth is dug out and closes when it reaches 0 */
     bool gold[ROWS][COLS];
-    Body player;
-    float digBusy;              /* > 0 while the spade is out */
-    int digDir, digWant;
-    float digWantTime;
+    Digger players[MAX_PLAYERS];
+    int numPlayers;             /* one digger, or two working together: they share the lives and the score */
     Guard guards[MAX_GUARDS];
     int numGuards;
     int level, lap;             /* lap counts trips through the whole set; stoats get quicker */
@@ -84,7 +93,8 @@ typedef struct {
     float stateTime, time;
     unsigned rng;
     int sfx;                    /* SFX_ bits raised this frame */
-    const char *msg;
+    int why;                    /* WHY_: how the last life was lost */
+    int deadWho;                /* which diggers it happened to, a bit each */
 } Game;
 
 typedef struct {
@@ -95,18 +105,21 @@ extern const Level LEVELS[];
 extern const int NUM_LEVELS;
 
 /* game.c */
-void game_new(Game *g, int level);
+void game_new(Game *g, int level, int players);
 void game_load(Game *g, const char *const rows[ROWS]);          /* lays a level out; score and lives stay */
-void game_update(Game *g, const Input *in, float dt);
+void game_update(Game *g, const Input in[MAX_PLAYERS], float dt);
+void game_drop_player(Game *g);                                 /* the second digger has gone: carry on with one */
 int game_tile(const Game *g, int x, int y, bool plan);          /* what the tile acts as right now */
 bool game_supported(const Game *g, int x, int y, bool plan, const Guard *self);
 int game_moves(const Game *g, int x, int y, bool plan, int out[4][2]);
 float game_guard_speed(const Game *g);
 
 /* render.c */
-void render_world(const Game *g, bool banners);
-void render_hud(const Game *g, int best);
-void render_menu(int best, int startLevel);
+void render_world(const Game *g, bool banners, int me);         /* me: the digger played here in a network game, else -1 */
+void render_hud(const Game *g, int best, const char *keys);
+void render_menu(int best, int startLevel, const char *notice);
+void render_host(const char *ip, bool failed);
+void render_join(char ips[][16], int count, int sel, const char *typed, const char *status);
 void render_overlay(const char *title, const char *sub);
 void render_icon(const char *path);
 void render_poses(void);
@@ -117,6 +130,25 @@ void sound_close(void);
 void sound_frame(const Game *g);
 void sound_toggle(void);
 bool sound_on(void);
+
+/* net.c: two machines on one network */
+typedef struct Net Net;
+Net  *net_host(void);                                   /* open a game for someone to join; NULL if the port is taken */
+Net  *net_guest(void);                                  /* start listening for hosts */
+int   net_found(Net *n, char ips[][16], int max);
+bool  net_join(Net *n, const char *ip);
+void  net_poll(Net *n);
+bool  net_ready(const Net *n);                          /* connected and talking */
+bool  net_failed(const Net *n);
+bool  net_joining(const Net *n);
+bool  net_dropped(const Net *n);                        /* was connected, now is not */
+void  net_send_input(Net *n, const Input *in, float dt);        /* guest, once a frame */
+void  net_recv_input(Net *n, Input *in, float dt);              /* host, once a frame */
+int   net_send_state(Net *n, const Game *g, const Input *mine); /* host; the bytes sent, 0 if it was skipped */
+bool  net_recv_state(Net *n, Game *g);
+void  net_predict(Net *n, Game *g, bool fresh);                 /* guest: play on from the host's last word */
+void  net_close(Net *n);
+const char *net_local_ip(void);
 
 /* selftest.c */
 int selftest(void);

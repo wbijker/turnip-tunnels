@@ -11,6 +11,9 @@
 #define C_EARTH_DK  (Color){ 108, 68, 40, 255 }
 #define C_EARTH_LT  (Color){ 168, 116, 72, 255 }
 #define C_GRASS     (Color){ 104, 168, 74, 255 }
+#define C_GRASS_DK  (Color){ 72, 128, 58, 255 }
+#define C_GRASS_LT  (Color){ 150, 204, 96, 255 }
+#define C_FLOWER    (Color){ 250, 214, 96, 255 }
 #define C_ROCK      (Color){ 96, 100, 112, 255 }
 #define C_ROCK_LT   (Color){ 134, 138, 150, 255 }
 #define C_ROCK_DK   (Color){ 66, 68, 80, 255 }
@@ -23,6 +26,7 @@
 #define C_SKIN      (Color){ 232, 184, 142, 255 }
 #define C_HAIR      (Color){ 92, 58, 36, 255 }
 #define C_SHIRT     (Color){ 72, 152, 224, 255 }
+#define C_SHIRT_2   (Color){ 232, 112, 64, 255 }
 #define C_TROUSERS  (Color){ 208, 196, 164, 255 }
 #define C_BOOT      (Color){ 150, 96, 58, 255 }
 #define C_HELMET    (Color){ 250, 204, 48, 255 }
@@ -47,21 +51,64 @@ static bool LooksSolid(const Game *g, int x, int y) {
     return t == T_EARTH || t == T_ROCK || t == T_LOOSE;
 }
 
+/* A height from 0 to `range` for one 4-pixel column of the world, eased against its neighbours so
+   an edge made of them rolls rather than jitters. Columns are counted across the whole level, so
+   the edge carries on unbroken from one tile into the next. */
+static int Wobble(int col, int row, int k, int range) {
+    unsigned a = Hash(col - 1, row, k) % 1000, b = Hash(col, row, k) % 1000, c = Hash(col + 1, row, k) % 1000;
+    return (int)((a + 2 * b + c) * (range + 1) / 4000);
+}
+
 /* Loose earth is drawn by this same routine, so nothing gives it away. */
 static void DrawEarth(const Game *g, int tx, int ty) {
     int px = tx * TILE, py = ty * TILE;
-    DrawRectangle(px, py, TILE, TILE, C_EARTH);
-    DrawRectangle(px, py + TILE - 5, TILE, 5, C_EARTH_DK);
+    bool open = ty + 1 < ROWS && !LooksSolid(g, tx, ty + 1);       /* nothing underneath: a ragged underside */
+    DrawRectangle(px, py, TILE, TILE - 5, C_EARTH);
+    for (int i = 0; i < TILE / 4; i++) {
+        int col = tx * (TILE / 4) + i, cx = px + i * 4;
+        if (open) {
+            /* the earth ends unevenly, darker towards the edge */
+            int end = TILE - 5 + Wobble(col, ty, 40, 5), dark = 3 + Wobble(col, ty, 41, 3);
+            DrawRectangle(cx, py + TILE - 5, 4, end - (TILE - 5), C_EARTH);
+            DrawRectangle(cx, py + end - dark, 4, dark, C_EARTH_DK);
+        } else {
+            /* a seam of darker earth wandering along the foot of the tile */
+            int top = TILE - 8 + Wobble(col, ty, 42, 4);
+            DrawRectangle(cx, py + TILE - 5, 4, 5, C_EARTH);
+            DrawRectangle(cx, py + top, 4, 2 + Wobble(col, ty, 43, 1), C_EARTH_DK);
+        }
+    }
     for (int k = 0; k < 6; k++) {
         unsigned h = Hash(tx, ty, k);
-        int sx = px + 3 + (int)(h % 32), sy = py + 8 + (int)((h >> 8) % 24), s = 2 + (int)((h >> 16) % 3);
+        int sx = px + 3 + (int)(h % 32), sy = py + 8 + (int)((h >> 8) % 20), s = 2 + (int)((h >> 16) % 3);
         DrawRectangle(sx, sy, s, s, k % 2 ? C_EARTH_LT : C_EARTH_DK);
     }
+    if (open)
+        for (int k = 0; k < 2; k++) {       /* a rootlet or two hanging out of it */
+            unsigned h = Hash(tx, ty, 50 + k);
+            if (h % 3 == 0) continue;
+            float rx = px + 4 + (h >> 4) % 32, len = 4 + (h >> 12) % 6, bend = (int)((h >> 20) % 5) - 2;
+            DrawLineEx((Vector2){ rx, py + TILE - 3 }, (Vector2){ rx + bend, py + TILE + len }, 1.5f, C_EARTH_DK);
+        }
     if (!LooksSolid(g, tx, ty - 1)) {
-        DrawRectangle(px, py, TILE, 5, C_GRASS);
-        for (int k = 0; k < 4; k++) {
-            int bx = px + 3 + (int)(Hash(tx, ty, 20 + k) % 34);
-            DrawRectangle(bx, py + 5, 2, 3, C_GRASS);
+        /* turf of uneven depth, shaded where it meets the earth */
+        for (int i = 0; i < TILE / 4; i++) {
+            int col = tx * (TILE / 4) + i, deep = 4 + Wobble(col, ty, 30, 4);
+            DrawRectangle(px + i * 4, py, 4, deep, C_GRASS);
+            DrawRectangle(px + i * 4, py + deep - 1, 4, 1, C_GRASS_DK);
+        }
+        /* blades standing up out of it, a few of them catching the light */
+        for (int k = 0; k < 7; k++) {
+            unsigned h = Hash(tx, ty, 20 + k);
+            float bx = px + 1 + h % 35, tall = 3 + (h >> 8) % 5, lean = (int)((h >> 14) % 5) - 2;
+            DrawTriangle((Vector2){ bx, py + 1 }, (Vector2){ bx + 3, py + 1 }, (Vector2){ bx + 1.5f + lean, py - tall },
+                         (h >> 18) % 3 == 0 ? C_GRASS_LT : C_GRASS);
+        }
+        unsigned h = Hash(tx, ty, 29);
+        if (h % 6 == 0) {                   /* now and then a small flower */
+            float fx = px + 5 + (h >> 4) % 30;
+            DrawLineEx((Vector2){ fx, py + 1 }, (Vector2){ fx, py - 5 }, 1.5f, C_GRASS_DK);
+            DrawCircleV((Vector2){ fx, py - 6 }, 2, (h >> 10) % 2 ? C_FLOWER : WHITE);
         }
     }
 }
@@ -123,12 +170,20 @@ static void Boot(Vector2 foot, int face, Color c) {
     DrawLineEx(foot, (Vector2){ foot.x + face * 3.5f, foot.y + 0.6f }, 3.6f, c);
 }
 
-/* The digger: a man in a hard hat. `anim` counts tiles travelled, and two strides fit in a tile;
-   `run` is 0 standing still and 1 at full stride, so he eases in and out of the run. */
-static void DrawMan(float x, float y, int face, float anim, float run, int pose, float alpha) {
-    Color skin = Fade(C_SKIN, alpha), shirt = Fade(C_SHIRT, alpha), legs = Fade(C_TROUSERS, alpha), boot = Fade(C_BOOT, alpha);
+/* The ground the man covers in one full walk cycle (both steps), in pixels. A planted foot sweeps
+   back over about 45 in a cycle (twice the reach of the leg in DrawMan), which is the value at
+   which the feet grip exactly; it is set a little higher for a calmer, unhurried stride. */
+#define WALK_CYCLE_PX 56.0f
+
+/* The digger: a man in a hard hat. `anim` counts tiles travelled; walking, one cycle of the legs
+   covers WALK_CYCLE_PX of ground. `run` is 0 standing still and 1 at full stride, so he eases in
+   and out of the run. The second digger (`who` 1) wears an orange shirt. */
+static void DrawMan(float x, float y, int face, float anim, float run, int pose, float alpha, int who) {
+    Color skin = Fade(C_SKIN, alpha), shirt = Fade(who ? C_SHIRT_2 : C_SHIRT, alpha), legs = Fade(C_TROUSERS, alpha), boot = Fade(C_BOOT, alpha);
     Color hat = Fade(C_HELMET, alpha), ink = Fade(C_INK, alpha);
-    float ph = anim * 2 * PI, s = sinf(ph);
+    float ph = anim * 2 * PI;
+    if (pose == POSE_WALK) ph *= TILE / WALK_CYCLE_PX;
+    float s = sinf(ph);
     float cx = x + TILE / 2;
     bool back = pose == POSE_CLIMB;     /* on a root he is seen from behind */
     float bob = 0, lean = 0, drop = 0;
@@ -227,7 +282,7 @@ void render_poses(void) {
         float x = 4 + (i % 8) * 39, y = 8 + (i / 8) * 80;
         DrawRectangle((int)x, (int)y + 40, 36, 3, C_GRASS);
         float anim = i < 8 ? i / 16.0f : i * 0.27f;
-        DrawMan(x, y, i == 15 ? -1 : 1, anim, i == 8 ? 0 : 1, poses[i], 1);
+        DrawMan(x, y, i == 15 ? -1 : 1, anim, i == 8 ? 0 : 1, poses[i], 1, 0);
     }
     rlPopMatrix();
 }
@@ -239,7 +294,7 @@ static int PoseOf(const Game *g, const Body *b) {
     return POSE_WALK;
 }
 
-void render_world(const Game *g, bool banners) {
+void render_world(const Game *g, bool banners, int me) {
     DrawRectangleGradientV(0, 0, SCREEN_W, ROWS * TILE, C_BACK_TOP, C_BACK_LOW);
     for (int k = 0; k < 90; k++) {      /* pebbles in the dark */
         unsigned h = Hash(k, g->level, 99);
@@ -288,19 +343,27 @@ void render_world(const Game *g, bool banners) {
                   gd->trapped ? POSE_TRAPPED : PoseOf(g, b), gd->hasGold, alpha);
     }
 
-    const Body *p = &g->player;
-    float x = (p->x + p->dx * p->t) * TILE, y = (p->y + p->dy * p->t) * TILE;
-    if (g->state == ST_DEAD) {
-        float k = g->stateTime / 1.6f;
-        if ((int)(g->stateTime * 14) % 2 == 0) DrawMan(x, y, p->face, g->time * 2, 0, POSE_FALL, 1 - k);
-        for (int s = 0; s < 6; s++) {   /* a puff of soil */
-            float a = s * PI / 3 + 0.4f;
-            DrawCircleV((Vector2){ x + 20 + cosf(a) * 46 * k, y + 20 + sinf(a) * 46 * k }, 4 * (1 - k), C_EARTH_LT);
+    for (int i = g->numPlayers - 1; i >= 0; i--) {     /* the first digger is drawn on top */
+        const Digger *d = &g->players[i];
+        const Body *p = &d->b;
+        float x = (p->x + p->dx * p->t) * TILE, y = (p->y + p->dy * p->t) * TILE;
+        if (g->state == ST_OVER) continue;
+        if (g->state == ST_DEAD && (g->deadWho >> i & 1)) {
+            float k = g->stateTime / 1.6f;
+            if ((int)(g->stateTime * 14) % 2 == 0) DrawMan(x, y, p->face, g->time * 2, 0, POSE_FALL, 1 - k, i);
+            for (int s = 0; s < 6; s++) {   /* a puff of soil */
+                float a = s * PI / 3 + 0.4f;
+                DrawCircleV((Vector2){ x + 20 + cosf(a) * 46 * k, y + 20 + sinf(a) * 46 * k }, 4 * (1 - k), C_EARTH_LT);
+            }
+            continue;
         }
-    } else if (g->state == ST_OVER) {
-    } else {
-        int pose = g->digBusy > 0 ? POSE_DIG : PoseOf(g, p);
-        DrawMan(x, y, pose == POSE_DIG ? g->digDir : p->face, p->anim, p->run, pose, 1);
+        int pose = d->digBusy > 0 ? POSE_DIG : PoseOf(g, p);
+        DrawMan(x, y, pose == POSE_DIG ? d->digDir : p->face, p->anim, p->run, pose, 1, i);
+        /* before the level starts, a word over each head says whose digger is whose */
+        if (banners && g->state == ST_READY && g->numPlayers > 1) {
+            const char *tag = me < 0 ? (i ? "2" : "1") : i == me ? "YOU" : "";
+            Centered(tag, (int)x + TILE / 2, (int)y - 14, 10, i ? C_SHIRT_2 : C_SHIRT);
+        }
     }
 
     if (!banners) return;
@@ -313,11 +376,12 @@ void render_world(const Game *g, bool banners) {
         Centered("OUT INTO THE DAYLIGHT", SCREEN_W / 2, 296, 30, C_EXIT);
         Centered("+1000 and an extra life", SCREEN_W / 2, 332, 10, RAYWHITE);
     } else if (g->state == ST_DEAD) {
-        Centered(g->msg, SCREEN_W / 2, 310, 20, RAYWHITE);
+        static const char *why[] = { "", "Buried alive", "Caught by a stoat", "Gave up" };
+        Centered(why[g->why & 3], SCREEN_W / 2, 310, 20, RAYWHITE);
     }
 }
 
-void render_hud(const Game *g, int best) {
+void render_hud(const Game *g, int best, const char *keys) {
     int y = ROWS * TILE;
     DrawRectangle(0, y, SCREEN_W, SCREEN_H - y, C_INK);
     DrawRectangle(0, y, SCREEN_W, 2, C_EARTH_DK);
@@ -340,8 +404,7 @@ void render_hud(const Game *g, int best) {
 
     const char *name = TextFormat("LEVEL %d   %s", g->level + 1 + g->lap * NUM_LEVELS, LEVELS[g->level].name);
     DrawText(name, SCREEN_W - 24 - MeasureText(name, 20), y + 30, 20, RAYWHITE);
-    Centered("Arrows / WASD move     Z X dig left, right     R restart level (costs a life)     P pause     M sound     F full screen     Esc menu",
-             SCREEN_W / 2, y + 64, 10, GRAY);
+    Centered(keys, SCREEN_W / 2, y + 64, 10, GRAY);
 }
 
 void render_overlay(const char *title, const char *sub) {
@@ -350,20 +413,23 @@ void render_overlay(const char *title, const char *sub) {
     Centered(sub, SCREEN_W / 2, 360, 20, C_EXIT);
 }
 
-void render_menu(int best, int startLevel) {
+void render_menu(int best, int startLevel, const char *notice) {
     DrawRectangle(0, 0, SCREEN_W, SCREEN_H, Fade(BLACK, 0.72f));
-    Centered("TURNIP TUNNELS", SCREEN_W / 2, 90, 80, C_EXIT);
-    Centered("Dig up every turnip, keep clear of the stoats, and climb out of the top.", SCREEN_W / 2, 186, 20, RAYWHITE);
-    DrawTurnip(SCREEN_W / 2 - 420, 130, 3);
-    DrawTurnip(SCREEN_W / 2 + 420, 130, 3);
+    Centered("TURNIP TUNNELS", SCREEN_W / 2, 70, 80, C_EXIT);
+    Centered("Dig up every turnip, keep clear of the stoats, and climb out of the top.", SCREEN_W / 2, 164, 20, RAYWHITE);
+    DrawTurnip(SCREEN_W / 2 - 420, 110, 3);
+    DrawTurnip(SCREEN_W / 2 + 420, 110, 3);
 
-    Centered("ENTER  or  SPACE   start digging", SCREEN_W / 2, 250, 30, RAYWHITE);
-    Centered(TextFormat("<   start at level %d: %s   >", startLevel + 1, LEVELS[startLevel].name), SCREEN_W / 2, 296, 20, C_ROOT);
+    Centered("ENTER  or  1   dig alone", SCREEN_W / 2, 214, 30, RAYWHITE);
+    Centered("2   two diggers at this keyboard          3   host a network game          4   join a network game", SCREEN_W / 2, 258, 20, RAYWHITE);
+    Centered(TextFormat("<   start at level %d: %s   >", startLevel + 1, LEVELS[startLevel].name), SCREEN_W / 2, 294, 20, C_ROOT);
+    if (notice[0]) Centered(notice, SCREEN_W / 2, 324, 20, C_SHIRT_2);
 
     static const char *keys[][2] = {
         { "Arrows  or  W A S D", "walk, climb roots, swing along vines; Down lets go of a vine" },
         { "Z  or  Q", "dig the earth below and to the left" },
         { "X  or  E", "dig the earth below and to the right" },
+        { "Two at one keyboard", "first: W A S D, Q and E dig.   second: arrows, comma and full stop dig" },
         { "R", "stuck? restart the level, at the cost of a life" },
         { "P", "pause" },
         { "M", "sound on or off" },
@@ -371,13 +437,49 @@ void render_menu(int best, int startLevel) {
         { "Esc", "back to this menu; from here, quit" },
         { "Gamepad", "D-pad or stick to move, shoulder buttons or X / B to dig, Start to pause" },
     };
-    for (int i = 0; i < 9; i++) {
-        int y = 356 + i * 28;
+    for (int i = 0; i < 10; i++) {
+        int y = 362 + i * 26;
         DrawText(keys[i][0], SCREEN_W / 2 - 250 - MeasureText(keys[i][0], 20), y, 20, C_HELMET);
         DrawText(keys[i][1], SCREEN_W / 2 - 220, y, 20, RAYWHITE);
     }
-    Centered("Holes close after a few seconds. Do not be in one. A trapped stoat makes a fine bridge.", SCREEN_W / 2, 628, 20, C_LEAF);
-    if (best > 0) Centered(TextFormat("best score %d", best), SCREEN_W / 2, 668, 20, GRAY);
+    Centered("Holes close after a few seconds. Do not be in one. A trapped stoat makes a fine bridge.", SCREEN_W / 2, 634, 20, C_LEAF);
+    if (best > 0) Centered(TextFormat("best score alone %d", best), SCREEN_W / 2, 668, 20, GRAY);
+}
+
+/* ---------- the network screens ---------- */
+static void Panel(const char *title) {
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, Fade(BLACK, 0.78f));
+    Centered(title, SCREEN_W / 2, 150, 60, C_EXIT);
+}
+
+void render_host(const char *ip, bool failed) {
+    Panel("HOST A GAME");
+    if (failed) {
+        Centered("Could not open the game's network port.", SCREEN_W / 2, 270, 20, C_SHIRT_2);
+        Centered("Is another copy of the game already hosting on this machine?", SCREEN_W / 2, 304, 20, RAYWHITE);
+    } else {
+        Centered(TextFormat("Waiting for the other digger%.*s", (int)(GetTime() * 2) % 4, "..."), SCREEN_W / 2, 250, 20, RAYWHITE);
+        Centered("They choose JOIN A NETWORK GAME on the same network and should see this machine listed.", SCREEN_W / 2, 300, 10, RAYWHITE);
+        Centered("If they do not, they can type this address:", SCREEN_W / 2, 340, 10, RAYWHITE);
+        Centered(ip, SCREEN_W / 2, 362, 40, C_HELMET);
+    }
+    Centered("Esc to go back", SCREEN_W / 2, 470, 20, GRAY);
+}
+
+void render_join(char ips[][16], int count, int sel, const char *typed, const char *status) {
+    Panel("JOIN A GAME");
+    int x = SCREEN_W / 2 - 290;
+    DrawText("GAMES ON THIS NETWORK", x, 236, 10, C_ROOT);
+    if (count == 0) DrawText(TextFormat("looking%.*s", (int)(GetTime() * 2) % 4, "..."), x, 258, 20, RAYWHITE);
+    for (int i = 0; i < count; i++) {
+        if (i == sel && !typed[0]) DrawRectangle(x - 8, 254 + i * 30, 300, 28, C_EARTH_DK);
+        DrawText(ips[i], x, 258 + i * 30, 20, RAYWHITE);
+    }
+    DrawText("OR TYPE THE HOST'S ADDRESS", x, 384, 10, C_ROOT);
+    DrawRectangle(x - 8, 402, 300, 32, C_EARTH_DK);
+    DrawText(TextFormat("%s%s", typed, fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), x, 408, 20, C_HELMET);
+    if (status[0]) DrawText(status, x + 320, 408, 20, C_SHIRT_2);
+    Centered(count > 1 ? "Up and Down to choose, Enter to join, Esc to go back" : "Enter to join, Esc to go back", SCREEN_W / 2, 470, 20, GRAY);
 }
 
 /* The app icon: the digger and a turnip underground, 1024px. */
@@ -395,7 +497,7 @@ void render_icon(const char *path) {
     rlPushMatrix();
     rlTranslatef(230, 300, 0);
     rlScalef(10, 10, 1);
-    DrawMan(0, 0, 1, 0.07f, 1, POSE_WALK, 1);
+    DrawMan(0, 0, 1, 0.07f, 1, POSE_WALK, 1, 0);
     rlPopMatrix();
     DrawTurnip(700, 570, 9);
     EndTextureMode();

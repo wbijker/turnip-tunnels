@@ -89,17 +89,43 @@ float game_guard_speed(const Game *g) {
     return s > 4.0f ? 4.0f : s;
 }
 
+/* The second digger starts beside the first: on the nearest clear, firm tile of the same row that
+   can be walked to, or failing that on the very same tile. */
+static void PlaceSecond(Game *g) {
+    const Body *a = &g->players[0].b;
+    Body *b = &g->players[1].b;
+    b->x = a->x;
+    b->y = a->y;
+    for (int d = 1; d < COLS; d++)
+        for (int s = 1; s >= -1; s -= 2) {
+            int x = a->x + s * d;
+            if (x < 0 || x >= COLS || g->tile[a->y][x] != T_EMPTY || g->gold[a->y][x] || !game_supported(g, x, a->y, false, NULL)) continue;
+            bool clear = true;
+            for (int k = 1; k < d; k++) clear &= !Solid(g->tile[a->y][a->x + s * k]);
+            for (int i = 0; i < g->numGuards; i++) clear &= !(g->guards[i].b.x == x && g->guards[i].b.y == a->y);
+            if (!clear) continue;
+            b->x = x;
+            b->face = -s;               /* they start facing each other */
+            return;
+        }
+}
+
+void game_drop_player(Game *g) {
+    g->numPlayers = 1;
+    g->deadWho &= 1;
+}
+
 void game_load(Game *g, const char *const rows[ROWS]) {
-    int level = g->level, lap = g->lap, lives = g->lives, score = g->score;
+    int level = g->level, lap = g->lap, lives = g->lives, score = g->score, players = g->numPlayers;
     memset(g, 0, sizeof *g);
+    g->numPlayers = players < 1 ? 1 : players > MAX_PLAYERS ? MAX_PLAYERS : players;
     g->level = level;
     g->lap = lap;
     g->lives = lives;
     g->score = score;
     g->rng = 7919u * (unsigned)(level + 1) + (unsigned)lap;
     g->state = ST_READY;
-    g->msg = "";
-    g->player.face = 1;
+    for (int i = 0; i < MAX_PLAYERS; i++) g->players[i].b.face = 1;
     for (int y = 0; y < ROWS; y++)
         for (int x = 0; x < COLS; x++) {
             int t = T_EMPTY;
@@ -111,7 +137,7 @@ void game_load(Game *g, const char *const rows[ROWS]) {
             case '%': t = T_LOOSE; break;
             case '^': t = T_HIDDEN; break;
             case '$': g->gold[y][x] = true; g->goldLeft++; break;
-            case 'P': g->player.x = x; g->player.y = y; break;
+            case 'P': g->players[0].b.x = x; g->players[0].b.y = y; break;
             case 'G':
                 if (g->numGuards < MAX_GUARDS) {
                     Guard *gd = &g->guards[g->numGuards++];
@@ -123,42 +149,46 @@ void game_load(Game *g, const char *const rows[ROWS]) {
             }
             g->tile[y][x] = (unsigned char)t;
         }
+    if (g->numPlayers > 1) PlaceSecond(g);
 }
 
-void game_new(Game *g, int level) {
+void game_new(Game *g, int level, int players) {
     memset(g, 0, sizeof *g);
+    g->numPlayers = players;
     g->level = level % NUM_LEVELS;
     g->lives = START_LIVES;
     game_load(g, LEVELS[g->level].rows);
 }
 
-static void Die(Game *g, const char *why) {
+static void Die(Game *g, int why, int who) {
+    if (g->state == ST_DEAD && g->stateTime == 0) g->deadWho |= 1 << who;      /* both in the same instant */
     if (g->state != ST_PLAY) return;
     g->state = ST_DEAD;
     g->stateTime = 0;
-    g->msg = why;
+    g->why = why;
+    g->deadWho = 1 << who;
     g->sfx |= SFX_DIE;
 }
 
 /* ---------- the digger ---------- */
 
-static bool TryDig(Game *g, int dir) {
-    Body *b = &g->player;
+static bool TryDig(Game *g, Digger *d, int dir) {
+    Body *b = &d->b;
     int tx = b->x + dir, ty = b->y + 1;
     if (tx < 0 || tx >= COLS || ty >= ROWS) return false;
     if (g->tile[ty][tx] != T_EARTH || g->hole[ty][tx] > 0) return false;
     /* the earth must have nothing on it: no root, vine, turnip or more earth */
     if (game_tile(g, tx, b->y, false) != T_EMPTY || g->gold[b->y][tx]) return false;
     g->hole[ty][tx] = HOLE_TIME;
-    g->digBusy = DIG_TIME;
-    g->digDir = dir;
+    d->digBusy = DIG_TIME;
+    d->digDir = dir;
     b->face = dir;
     g->sfx |= SFX_DIG;
     return true;
 }
 
-static void PlayerDecide(Game *g, const Input *in) {
-    Body *b = &g->player;
+static void PlayerDecide(Game *g, Digger *d, const Input *in) {
+    Body *b = &d->b;
     if (!game_supported(g, b->x, b->y, false, NULL)) {      /* falling: no steering */
         b->falling = true;
         b->dy = 1;
@@ -168,10 +198,10 @@ static void PlayerDecide(Game *g, const Input *in) {
         b->falling = false;
         g->sfx |= SFX_LAND;
     }
-    if (g->digWant) {
-        int dir = g->digWant;
-        g->digWant = 0;
-        if (TryDig(g, dir)) return;
+    if (d->digWant) {
+        int dir = d->digWant;
+        d->digWant = 0;
+        if (TryDig(g, d, dir)) return;
     }
     int here = game_tile(g, b->x, b->y, false);
     if (in->dy < 0) {
@@ -189,8 +219,8 @@ static void PlayerDecide(Game *g, const Input *in) {
     }
 }
 
-static void PlayerArrive(Game *g) {
-    Body *b = &g->player;
+static void PlayerArrive(Game *g, Digger *d) {
+    Body *b = &d->b;
     b->x += b->dx;
     b->y += b->dy;
     b->dx = b->dy = 0;
@@ -215,15 +245,15 @@ static void PlayerArrive(Game *g) {
     }
 }
 
-static void UpdatePlayer(Game *g, const Input *in, float dt) {
-    Body *b = &g->player;
+static void UpdatePlayer(Game *g, Digger *d, const Input *in, float dt) {
+    Body *b = &d->b;
     /* a dig pressed mid-step is remembered until the digger is square on a tile */
-    if (in->digL) { g->digWant = -1; g->digWantTime = 0.3f; }
-    if (in->digR) { g->digWant = 1; g->digWantTime = 0.3f; }
-    if (g->digWantTime > 0) g->digWantTime -= dt;
-    else g->digWant = 0;
-    if (g->digBusy > 0) {
-        g->digBusy -= dt;
+    if (in->digL) { d->digWant = -1; d->digWantTime = 0.3f; }
+    if (in->digR) { d->digWant = 1; d->digWantTime = 0.3f; }
+    if (d->digWantTime > 0) d->digWantTime -= dt;
+    else d->digWant = 0;
+    if (d->digBusy > 0) {
+        d->digBusy -= dt;
         return;
     }
     /* turning back mid-step, so the controls never feel stuck to the grid */
@@ -244,7 +274,7 @@ static void UpdatePlayer(Game *g, const Input *in, float dt) {
     float left = dt;
     for (int i = 0; i < 4 && left > 0; i++) {
         if (!b->dx && !b->dy) {
-            PlayerDecide(g, in);
+            PlayerDecide(g, d, in);
             if (!b->dx && !b->dy) break;
         }
         float speed = b->falling ? (b->fallV > FALL_START ? b->fallV : FALL_START) : PLAYER_SPEED;
@@ -256,7 +286,7 @@ static void UpdatePlayer(Game *g, const Input *in, float dt) {
         } else {
             left -= need;
             b->anim += need * speed;
-            PlayerArrive(g);
+            PlayerArrive(g, d);
             if (g->state != ST_PLAY) return;
         }
     }
@@ -273,25 +303,35 @@ static bool Occupied(const Game *g, const Guard *self, int x, int y) {
     return false;
 }
 
-/* Where to step next: the first step of the shortest way to the digger. If there is no way, head
-   for the reachable tile nearest the digger's row, then its column. Open holes are not seen. */
+/* How far a tile is from the nearest digger, rows counting four times as much as columns; 0 on a digger's tile. */
+static int Away(const Game *g, int x, int y) {
+    int best = 1 << 20;
+    for (int i = 0; i < g->numPlayers; i++) {
+        int px = g->players[i].b.x, py = g->players[i].b.y < 0 ? 0 : g->players[i].b.y;
+        int score = abs(y - py) * 4 + abs(x - px);
+        if (score < best) best = score;
+    }
+    return best;
+}
+
+/* Where to step next: the first step of the shortest way to a digger, whichever is nearer. If
+   there is no way, head for the reachable tile nearest a digger's row, then its column. Open
+   holes are not seen. */
 static void Think(const Game *g, const Guard *gd, int *odx, int *ody) {
     static short dist[ROWS][COLS];
     static signed char first[ROWS][COLS][2];
     static short queue[ROWS * COLS][2];
     memset(dist, -1, sizeof dist);
-    int px = g->player.x, py = g->player.y;
-    if (py < 0) py = 0;
     int sx = gd->b.x, sy = gd->b.y;
     int head = 0, tail = 0;
     dist[sy][sx] = 0;
     first[sy][sx][0] = first[sy][sx][1] = 0;
     queue[tail][0] = (short)sx;
     queue[tail++][1] = (short)sy;
-    int bx = sx, by = sy, bestScore = abs(sy - py) * 4 + abs(sx - px);
+    int bx = sx, by = sy, bestScore = Away(g, sx, sy);
     while (head < tail) {
         int x = queue[head][0], y = queue[head++][1];
-        if (x == px && y == py) { bx = x; by = y; break; }
+        if (Away(g, x, y) == 0) { bx = x; by = y; break; }
         int out[4][2], n = game_moves(g, x, y, true, out);
         for (int i = 0; i < n; i++) {
             int nx = x + out[i][0], ny = y + out[i][1];
@@ -302,7 +342,7 @@ static void Think(const Game *g, const Guard *gd, int *odx, int *ody) {
             first[ny][nx][1] = (signed char)(start ? out[i][1] : first[y][x][1]);
             queue[tail][0] = (short)nx;
             queue[tail++][1] = (short)ny;
-            int score = abs(ny - py) * 4 + abs(nx - px);
+            int score = Away(g, nx, ny);
             if (score < bestScore) { bestScore = score; bx = nx; by = ny; }
         }
     }
@@ -411,10 +451,14 @@ static void UpdateGuard(Game *g, Guard *gd, float dt) {
         b->anim += dt * 6;
         gd->trapTime -= dt;
         if (gd->trapTime > 0) return;
-        /* climb out towards the digger, unless the digger is standing on its head */
-        const Body *p = &g->player;
-        bool onHead = (p->x == b->x && p->y == b->y - 1) || (p->x + p->dx == b->x && p->y + p->dy == b->y - 1);
-        int side = p->x >= b->x ? 1 : -1;
+        /* climb out towards the nearer digger, unless one is standing on its head */
+        bool onHead = false;
+        int side = 1, near = 1 << 20;
+        for (int i = 0; i < g->numPlayers; i++) {
+            const Body *p = &g->players[i].b;
+            onHead |= (p->x == b->x && p->y == b->y - 1) || (p->x + p->dx == b->x && p->y + p->dy == b->y - 1);
+            if (abs(p->x - b->x) < near) { near = abs(p->x - b->x); side = p->x >= b->x ? 1 : -1; }
+        }
         for (int k = 0; k < 2 && gd->trapped && !onHead && b->y > 0; k++, side = -side)
             if (!Solid(game_tile(g, b->x, b->y - 1, false)) && !Solid(game_tile(g, b->x + side, b->y - 1, false)) &&
                 !Occupied(g, gd, b->x, b->y - 1) && !Occupied(g, gd, b->x + side, b->y - 1)) {
@@ -450,9 +494,11 @@ static void UpdateGuard(Game *g, Guard *gd, float dt) {
 /* ---------- the level ---------- */
 
 static void CloseHole(Game *g, int x, int y) {
-    const Body *p = &g->player;
-    if ((p->x == x && p->y == y && p->t <= 0.5f) || (p->x + p->dx == x && p->y + p->dy == y && p->t > 0.5f))
-        Die(g, "Buried alive");
+    for (int i = 0; i < g->numPlayers; i++) {
+        const Body *p = &g->players[i].b;
+        if ((p->x == x && p->y == y && p->t <= 0.5f) || (p->x + p->dx == x && p->y + p->dy == y && p->t > 0.5f))
+            Die(g, WHY_BURIED, i);
+    }
     for (int i = 0; i < g->numGuards; i++) {
         Guard *gd = &g->guards[i];
         if (!Active(gd)) continue;
@@ -462,11 +508,13 @@ static void CloseHole(Game *g, int x, int y) {
     }
 }
 
-void game_update(Game *g, const Input *in, float dt) {
+void game_update(Game *g, const Input in[MAX_PLAYERS], float dt) {
     g->time += dt;
     g->stateTime += dt;
     if (g->state == ST_READY) {         /* the level waits for the first key */
-        if (!(in->dx || in->dy || in->digL || in->digR)) return;
+        bool go = false;
+        for (int i = 0; i < g->numPlayers; i++) go |= in[i].dx || in[i].dy || in[i].digL || in[i].digR;
+        if (!go) return;
         g->state = ST_PLAY;
         g->stateTime = 0;
     } else if (g->state == ST_DEAD) {
@@ -484,7 +532,9 @@ void game_update(Game *g, const Input *in, float dt) {
         return;
     } else if (g->state == ST_OVER) return;
 
-    if (in->giveUp) { Die(g, "Gave up"); return; }
+    for (int i = 0; i < g->numPlayers; i++)
+        if (in[i].giveUp) Die(g, WHY_GAVE_UP, i);
+    if (g->state != ST_PLAY) return;
 
     for (int y = 0; y < ROWS; y++)
         for (int x = 0; x < COLS; x++)
@@ -494,21 +544,25 @@ void game_update(Game *g, const Input *in, float dt) {
             }
     if (g->state != ST_PLAY) return;
 
-    UpdatePlayer(g, in, dt);
-    Ease(&g->player, dt);
-    if (g->state != ST_PLAY) return;
+    for (int i = 0; i < g->numPlayers; i++) {
+        UpdatePlayer(g, &g->players[i], &in[i], dt);
+        Ease(&g->players[i].b, dt);
+        if (g->state != ST_PLAY) return;        /* one of them out of the top finishes the level for both */
+    }
     for (int i = 0; i < g->numGuards; i++) {
         UpdateGuard(g, &g->guards[i], dt);
         Ease(&g->guards[i].b, dt);
     }
 
     /* a stoat's touch is the end; standing on a trapped one's head is a whole tile away and safe */
-    const Body *p = &g->player;
-    float px = p->x + p->dx * p->t, py = p->y + p->dy * p->t;
-    for (int i = 0; i < g->numGuards; i++) {
-        const Guard *gd = &g->guards[i];
-        if (!Active(gd)) continue;
-        float gx = gd->b.x + gd->b.dx * gd->b.t, gy = gd->b.y + gd->b.dy * gd->b.t;
-        if (fabsf(px - gx) < 0.6f && fabsf(py - gy) < 0.6f) Die(g, "Caught by a stoat");
+    for (int k = 0; k < g->numPlayers; k++) {
+        const Body *p = &g->players[k].b;
+        float px = p->x + p->dx * p->t, py = p->y + p->dy * p->t;
+        for (int i = 0; i < g->numGuards; i++) {
+            const Guard *gd = &g->guards[i];
+            if (!Active(gd)) continue;
+            float gx = gd->b.x + gd->b.dx * gd->b.t, gy = gd->b.y + gd->b.dy * gd->b.t;
+            if (fabsf(px - gx) < 0.6f && fabsf(py - gy) < 0.6f) Die(g, WHY_CAUGHT, k);
+        }
     }
 }
