@@ -21,6 +21,10 @@
 #define HOLE_TIME 9.0f          /* seconds a dug hole stays open */
 #define TRAP_TIME 4.4f          /* seconds before a stoat climbs out of one */
 #define DIG_TIME 0.3f
+#define DRILL_TIME 0.8f         /* rock takes longer than earth */
+#define BUILD_TIME 0.4f
+#define DRILL_HOLES 3           /* a drill is worn out after this many holes */
+#define WOOD_PIECES 3           /* a bundle of wood makes this many pieces of ladder */
 
 enum {
     T_EMPTY,
@@ -31,6 +35,10 @@ enum {
     T_HIDDEN,                   /* the way out: a ladder once every turnip is collected */
 };
 
+/* things lying about to pick up, and what a digger is busy doing with the tool in his hands */
+enum { ITEM_NONE, ITEM_DRILL, ITEM_WOOD };
+enum { ACT_DIG, ACT_DRILL, ACT_BUILD };
+
 enum { ST_READY, ST_PLAY, ST_DEAD, ST_CLEAR, ST_OVER };
 
 /* why the last life was lost */
@@ -39,11 +47,13 @@ enum { WHY_NONE, WHY_BURIED, WHY_CAUGHT, WHY_GAVE_UP };
 enum {
     SFX_GOLD = 1, SFX_DIG = 2, SFX_TRAP = 4, SFX_DIE = 8, SFX_CLEAR = 16,
     SFX_REVEAL = 32, SFX_CRUSH = 64, SFX_LAND = 128, SFX_OVER = 256,
+    SFX_DRILL = 512, SFX_BUILD = 1024, SFX_PICK = 2048,
 };
 
 typedef struct {
     int dx, dy;                 /* held: -1, 0 or 1 each way (dy 1 is down) */
-    bool digL, digR;            /* pressed this frame */
+    bool digL, digR;            /* pressed this frame: dig, or drill where it is rock and he has a drill */
+    bool use;                   /* pressed this frame: build a piece of ladder from the wood he carries */
     bool giveUp;                /* pressed this frame: lose a life and start the level again */
 } Input;
 
@@ -61,9 +71,12 @@ typedef struct {
 
 typedef struct {
     Body b;
-    float digBusy;              /* > 0 while the spade is out */
+    float digBusy;              /* > 0 while the spade, drill or hammer is out */
     int digDir, digWant;
     float digWantTime;
+    int act;                    /* ACT_: which of them it is */
+    int drills, wood;           /* holes left in the drill he carries, and pieces of ladder left in his wood */
+    float useWantTime;          /* > 0: he has asked to build, and will once square on a tile */
 } Digger;
 
 typedef struct {
@@ -78,7 +91,9 @@ typedef struct {
 
 typedef struct {
     unsigned char tile[ROWS][COLS];
-    float hole[ROWS][COLS];     /* > 0: this earth is dug out and closes when it reaches 0 */
+    float hole[ROWS][COLS];     /* > 0: this earth or rock is dug out and closes when it reaches 0 */
+    unsigned char item[ROWS][COLS];     /* ITEM_: what lies here to be picked up */
+    bool built[ROWS][COLS];     /* a piece of ladder a digger has put up here */
     bool gold[ROWS][COLS];
     Digger players[MAX_PLAYERS];
     int numPlayers;             /* one digger, or two working together: they share the lives and the score */

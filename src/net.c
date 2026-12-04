@@ -27,14 +27,14 @@
    never queued behind an older one: the Game itself is some 3.5 KB, most of it the tile grid
    and the hole timers, and none of that needs to cross. The level's tiles never change, so the
    guest lays them out itself from the level number; of the holes only the open ones go, and the
-   turnips go as a bit each. And the guest does not wait for the host to show it what its own
+   turnips go as a bit each; tools on the ground and ladders built go as a short list. And the guest does not wait for the host to show it what its own
    keys did: each time a state arrives it plays the game on from there itself, through the
    controls the host had not yet heard about (net_predict). */
 
 #define GAME_PORT   47810               /* TCP: the game itself */
 #define FIND_PORT   47811               /* UDP: hosts announcing themselves */
 #define MAGIC       0x31504E54u         /* "TNP1" */
-#define VERSION     2                   /* of the packed state below: change it when that changes */
+#define VERSION     3                   /* of the packed state below: change it when that changes */
 #define BUF_SIZE    (16 * 1024)
 #define MAX_FOUND   6
 #define HISTORY     64                  /* how many of its own frames a guest can play again */
@@ -47,26 +47,33 @@ typedef struct { unsigned seq; float dt; Input in; } InputMsg;      /* guest to 
 typedef struct { unsigned size, ack; float lead; Input hostIn; } SnapHead;
 
 /* The state as sent. Times and fractions are squeezed into one or two bytes each, at steps far
-   finer than a frame. After a PackedGame come its diggers, its stoats and its open holes. */
+   finer than a frame. After a PackedGame come its diggers, its stoats, its open holes, and the
+   tools lying about and pieces of ladder built. */
 typedef struct {
     float anim;
     unsigned short t;                   /* 0 to 1 as 0 to 65535 */
     signed char x, y, dx, dy, face;
     unsigned char falling, fallV, run;
 } PackedBody;
-typedef struct { PackedBody b; unsigned char digBusy, digWantTime; signed char digDir, digWant; } PackedDigger;
+typedef struct {
+    PackedBody b;
+    unsigned char digBusy, digWantTime, useWantTime, act, drills, wood;
+    signed char digDir, digWant;
+} PackedDigger;
 typedef struct { PackedBody b; unsigned short trapTime, carry; unsigned char respawn, stuck, flags, spare; } PackedGuard;
 typedef struct { unsigned char x, y; unsigned short left; } PackedHole;
+typedef struct { unsigned char x, y, kind; } PackedThing;           /* a tool on the ground (ITEM_), or a built piece of ladder */
+#define THING_BUILT 255
 typedef struct {
     float stateTime, time;
     unsigned rng;
     int score;
     unsigned gold[ROWS];                /* a bit for each tile with a turnip on it */
-    unsigned short lap, sfx, numHoles;
+    unsigned short lap, sfx, numHoles, numThings;
     unsigned char level, lives, goldLeft, revealed, state, why, deadWho, numPlayers, numGuards, spare;
 } PackedGame;
 #define SNAP_MAX    ((int)(sizeof(SnapHead) + sizeof(PackedGame) + MAX_PLAYERS * sizeof(PackedDigger) \
-                           + MAX_GUARDS * sizeof(PackedGuard) + ROWS * COLS * sizeof(PackedHole)))
+                           + MAX_GUARDS * sizeof(PackedGuard) + ROWS * COLS * (sizeof(PackedHole) + sizeof(PackedThing))))
 
 struct Net {
     int  listenFd, fd, udpFd;
@@ -326,13 +333,14 @@ void net_send_input(Net *n, const Input *in, float dt) {
    value; keys that act once when pressed are kept if any message since last time had them. */
 void net_recv_input(Net *n, Input *in, float dt) {
     InputMsg got;
-    in->digL = in->digR = in->giveUp = false;
+    in->digL = in->digR = in->use = in->giveUp = false;
     n->lead += dt;
     while (n->ready && n->inLen >= (int)sizeof got) {
         memcpy(&got, n->in, sizeof got);
         Eat(n, sizeof got);
         got.in.digL |= in->digL;
         got.in.digR |= in->digR;
+        got.in.use |= in->use;
         got.in.giveUp |= in->giveUp;
         *in = got.in;
         n->ack = got.seq;
@@ -366,7 +374,7 @@ int net_send_state(Net *n, const Game *g, const Input *mine) {
     n->sfxOwed |= (unsigned)g->sfx;
     if (!n->ready || n->outLen > 0) return 0;                   /* not worth packing: it would be skipped */
     unsigned char *p = buf + sizeof(SnapHead);
-    PackedGame k = { g->stateTime, g->time, g->rng, g->score, { 0 }, (unsigned short)g->lap, (unsigned short)n->sfxOwed, 0,
+    PackedGame k = { g->stateTime, g->time, g->rng, g->score, { 0 }, (unsigned short)g->lap, (unsigned short)n->sfxOwed, 0, 0,
                      (unsigned char)g->level, (unsigned char)(g->lives > 255 ? 255 : g->lives), (unsigned char)g->goldLeft, g->revealed,
                      (unsigned char)g->state, (unsigned char)g->why, (unsigned char)g->deadWho, (unsigned char)g->numPlayers,
                      (unsigned char)g->numGuards, 0 };
@@ -374,8 +382,9 @@ int net_send_state(Net *n, const Game *g, const Input *mine) {
     p += sizeof k;
     for (int i = 0; i < g->numPlayers; i++, p += sizeof(PackedDigger)) {
         const Digger *d = &g->players[i];
-        PackedDigger q = { PackBody(&d->b), (unsigned char)Steps(d->digBusy, 500, 255), (unsigned char)Steps(d->digWantTime, 500, 255),
-                           (signed char)d->digDir, (signed char)d->digWant };
+        PackedDigger q = { PackBody(&d->b), (unsigned char)Steps(d->digBusy, 250, 255), (unsigned char)Steps(d->digWantTime, 500, 255),
+                           (unsigned char)Steps(d->useWantTime, 500, 255), (unsigned char)d->act, (unsigned char)(d->drills > 255 ? 255 : d->drills),
+                           (unsigned char)(d->wood > 255 ? 255 : d->wood), (signed char)d->digDir, (signed char)d->digWant };
         memcpy(p, &q, sizeof q);
     }
     for (int i = 0; i < g->numGuards; i++, p += sizeof(PackedGuard)) {
@@ -394,9 +403,18 @@ int net_send_state(Net *n, const Game *g, const Input *mine) {
             p += sizeof q;
             k.numHoles++;
         }
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++)
+            for (int built = 0; built < 2; built++) {
+                if (built ? !g->built[y][x] : !g->item[y][x]) continue;
+                PackedThing q = { (unsigned char)x, (unsigned char)y, built ? THING_BUILT : g->item[y][x] };
+                memcpy(p, &q, sizeof q);
+                p += sizeof q;
+                k.numThings++;
+            }
     memcpy(game, &k, sizeof k);
     SnapHead h = { (unsigned)(p - buf), n->ack, n->lead, *mine };
-    h.hostIn.digL = h.hostIn.digR = h.hostIn.giveUp = false;    /* a key press is not something to carry on with */
+    h.hostIn.digL = h.hostIn.digR = h.hostIn.use = h.hostIn.giveUp = false;    /* a key press is not something to carry on with */
     memcpy(buf, &h, sizeof h);
     if (!Send(n, buf, (int)h.size, true)) return 0;
     n->sfxOwed = 0;
@@ -410,7 +428,8 @@ static void Unpack(Net *n, Game *g, const unsigned char *p, const SnapHead *h) {
     memcpy(&k, p, sizeof k);
     p += sizeof k;
     if (k.level >= NUM_LEVELS || k.numPlayers < 1 || k.numPlayers > MAX_PLAYERS || k.numGuards > MAX_GUARDS) return;
-    if (end - p < (int)(k.numPlayers * sizeof(PackedDigger) + k.numGuards * sizeof(PackedGuard) + k.numHoles * sizeof(PackedHole))) return;
+    if (end - p < (int)(k.numPlayers * sizeof(PackedDigger) + k.numGuards * sizeof(PackedGuard) + k.numHoles * sizeof(PackedHole) +
+                        k.numThings * sizeof(PackedThing))) return;
     /* the tiles are not sent: a level's are the same at both ends, and never change while it is played */
     if (g->level != k.level) { g->level = k.level; game_load(g, LEVELS[g->level].rows); }
     g->stateTime = k.stateTime;
@@ -433,8 +452,12 @@ static void Unpack(Net *n, Game *g, const unsigned char *p, const SnapHead *h) {
         memcpy(&q, p, sizeof q);
         Digger *d = &g->players[i];
         UnpackBody(&d->b, &q.b);
-        d->digBusy = q.digBusy / 500.0f;
+        d->digBusy = q.digBusy / 250.0f;
         d->digWantTime = q.digWantTime / 500.0f;
+        d->useWantTime = q.useWantTime / 500.0f;
+        d->act = q.act;
+        d->drills = q.drills;
+        d->wood = q.wood;
         d->digDir = q.digDir;
         d->digWant = q.digWant;
     }
@@ -458,6 +481,15 @@ static void Unpack(Net *n, Game *g, const unsigned char *p, const SnapHead *h) {
         PackedHole q;
         memcpy(&q, p, sizeof q);
         if (q.x < COLS && q.y < ROWS) g->hole[q.y][q.x] = q.left / 7000.0f;
+    }
+    memset(g->item, 0, sizeof g->item);
+    memset(g->built, 0, sizeof g->built);
+    for (int i = 0; i < k.numThings; i++, p += sizeof(PackedThing)) {
+        PackedThing q;
+        memcpy(&q, p, sizeof q);
+        if (q.x >= COLS || q.y >= ROWS) continue;
+        if (q.kind == THING_BUILT) g->built[q.y][q.x] = true;
+        else g->item[q.y][q.x] = q.kind;
     }
     n->ack = h->ack;
     n->hostIn = h->hostIn;
@@ -517,7 +549,7 @@ void net_predict(Net *n, Game *g, bool fresh) {
         ins[1] = m->in;
         if (dt > cut) game_update(g, ins, dt - cut);
     }
-    ins[1].digL = ins[1].digR = ins[1].giveUp = false;
+    ins[1].digL = ins[1].digR = ins[1].use = ins[1].giveUp = false;
     for (; skip < -0.0005f; skip += 0.02f) game_update(g, ins, fminf(-skip, 0.02f));     /* further, on the same controls */
     g->sfx = sfx;                       /* the sounds are the host's to call */
 }

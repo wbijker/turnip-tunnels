@@ -94,7 +94,7 @@ static void TestLevels(void) {
             if (strlen(lv->rows[y]) != COLS) { CHECK(false, "level %d row %d is %d wide, not %d", l + 1, y, (int)strlen(lv->rows[y]), COLS); ok = false; continue; }
             for (int x = 0; x < COLS; x++) {
                 char c = lv->rows[y][x];
-                CHECK(strchr(".#@H-^$PG", c) != NULL, "level %d has an unknown tile '%c'", l + 1, c);
+                CHECK(strchr(".#@H-^$PGDW", c) != NULL, "level %d has an unknown tile '%c'", l + 1, c);
                 players += c == 'P';
                 guards += c == 'G';
                 golds += c == '$';
@@ -111,6 +111,7 @@ static void TestLevels(void) {
         Reach(sx, sy, fromStart);
         for (int y = 0; y < ROWS; y++)
             for (int x = 0; x < COLS; x++) {
+                if (g.item[y][x]) CHECK(fromStart[y][x], "level %d: the tool at %d,%d cannot be reached", l + 1, x, y);
                 if (!g.gold[y][x]) continue;
                 CHECK(fromStart[y][x], "level %d: the turnip at %d,%d cannot be reached", l + 1, x, y);
                 Reach(x, y, fromGold);
@@ -296,6 +297,94 @@ static void TestSoak(void) {
     }
 }
 
+/* ---------- tools ---------- */
+
+static void TestTools(void) {
+    const Input USE = { .use = true };
+    Digger *d = &g.players[0];
+
+    Blank(5, 13);                       /* rock gives way to a drill and to nothing else; the hole is like any other */
+    Floor(14, T_ROCK);
+    g.item[13][7] = ITEM_DRILL;
+    Step(DIG_R);
+    CHECK(g.hole[14][6] == 0, "rock was dug without a drill");
+    Run(RIGHT, 0.6f);
+    Run(NONE, 0.3f);
+    CHECK(d->drills == DRILL_HOLES && g.item[13][7] == ITEM_NONE, "walking over the drill did not pick it up (holes %d)", d->drills);
+    int x = d->b.x;
+    Step(DIG_R);
+    CHECK(g.hole[14][x + 1] > 0 && d->drills == DRILL_HOLES - 1 && d->act == ACT_DRILL, "the drill made no hole in the rock");
+    Run(RIGHT, 0.5f);
+    CHECK(d->b.x == x, "the digger walked off before the drilling was done");
+    Run(RIGHT, DRILL_TIME);
+    Run(NONE, 0.5f);
+    CHECK(d->b.x == x + 1 && d->b.y == 14, "the digger did not drop into the drilled hole (at %d,%d)", d->b.x, d->b.y);
+    Run(NONE, HOLE_TIME);
+    CHECK(g.hole[14][x + 1] == 0 && (g.state == ST_DEAD || g.lives == START_LIVES - 1), "the drilled hole should close, and bury whoever is in it");
+
+    Blank(5, 13);                       /* the drill wears out */
+    Floor(14, T_ROCK);
+    d->drills = 1;
+    Step(DIG_L);
+    Run(NONE, DRILL_TIME + 0.1f);
+    Step(DIG_R);
+    CHECK(g.hole[14][4] > 0 && g.hole[14][6] == 0 && d->drills == 0, "a worn-out drill went on drilling");
+
+    Blank(5, 13);                       /* a stoat falls into a drilled hole as into a dug one */
+    Floor(14, T_ROCK);
+    d->drills = 1;
+    Guard *gd = AddGuard(0, 13);
+    Step(DIG_L);
+    for (int f = 0; f < 60 * 4 && !gd->trapped; f++) Step(NONE);
+    CHECK(gd->trapped && gd->b.x == 4 && gd->b.y == 14, "the stoat did not get stuck in the drilled hole");
+
+    Blank(5, 14);                       /* wood makes pieces of ladder, each one climbed to put up the next */
+    Step(USE);
+    CHECK(!g.built[14][5], "a ladder was built with no wood");
+    g.item[14][8] = ITEM_WOOD;
+    Run(RIGHT, 0.6f);
+    Run(NONE, 0.3f);
+    CHECK(d->wood == WOOD_PIECES && d->b.x == 8, "walking over the wood did not pick it up (pieces %d)", d->wood);
+    Input up = { .dy = -1 };
+    for (int k = 0; k < WOOD_PIECES; k++) {
+        Step(USE);
+        Run(up, BUILD_TIME + 0.4f);
+    }
+    CHECK(g.built[14][8] && g.built[13][8] && g.built[12][8] && d->wood == 0, "three pieces of ladder should be up (wood left %d)", d->wood);
+    CHECK(d->b.x == 8 && d->b.y == 11, "the digger should have climbed to the top of them (at %d,%d)", d->b.x, d->b.y);
+    Run(NONE, 1);
+    CHECK(d->b.y == 11, "the digger fell off the top of the ladder it built");
+    Step(USE);
+    CHECK(!g.built[11][8], "a fourth piece went up from three pieces of wood");
+
+    Blank(5, 14);                       /* stoats climb what the digger builds */
+    d->b.y = 11;
+    d->wood = 0;
+    for (int r = 11; r <= 14; r++) g.built[r][5] = true;
+    AddGuard(9, 14);
+    Run(NONE, 4);
+    CHECK(g.state == ST_DEAD, "the stoat did not climb the built ladder to the digger");
+
+    Blank(5, 9);                        /* not in the middle of earth, and earth under a built piece cannot be dug */
+    Floor(10, T_EARTH);
+    d->wood = 2;
+    g.built[9][6] = true;
+    Step(DIG_R);
+    CHECK(g.hole[10][6] == 0, "the earth under a built ladder was dug");
+    Step(DIG_L);
+    Run(LEFT, 0.8f);
+    Step(USE);
+    CHECK(d->b.y == 10 && !g.built[10][4] && d->wood == 2, "a ladder was built inside a dug hole");
+
+    for (int l = 0; l < NUM_LEVELS; l++) {      /* every level has one of each to find */
+        game_new(&g, l, 1);
+        int drills = 0, woods = 0;
+        for (int y = 0; y < ROWS; y++)
+            for (int c = 0; c < COLS; c++) { drills += g.item[y][c] == ITEM_DRILL; woods += g.item[y][c] == ITEM_WOOD; }
+        CHECK(drills >= 1 && woods >= 1, "level %d has %d drills and %d bundles of wood", l + 1, drills, woods);
+    }
+}
+
 /* ---------- two diggers ---------- */
 
 /* Blank, with a second digger at (x, y). */
@@ -377,7 +466,10 @@ static void TestNetwork(void) {
     for (int i = 0; i < 300 && !(net_ready(host) && net_ready(guest)); i++) { net_poll(host); net_poll(guest); usleep(5000); }
     CHECK(net_ready(host) && net_ready(guest), "host and guest should connect");
 
-    game_new(&g, 0, 2);                 /* the guest starts out thinking it is another level, and is not told except by the state */
+    game_new(&g, 0, 2);
+    g.players[1].wood = 2;              /* something for the guest to build with */
+    g.players[1].drills = 1;
+    /* the guest starts out thinking it is another level, and is not told except by the state */
     game_new(&seen, 2, 2);
     static Game ahead;                  /* the same, played on by the guest through what the host has yet to hear */
     game_new(&ahead, 2, 2);
@@ -388,7 +480,7 @@ static void TestNetwork(void) {
     /* The guest always works from a state one frame old, as it would with a real line between
        them, so its own playing-on is what has to keep its digger where the host will put it. */
     for (int f = 0; f < FRAMES; f++) {
-        Input mine = { .dx = f < 100 ? 1 : 0, .digL = f == 120, .digR = f == 160 };
+        Input mine = { .dx = f < 100 ? 1 : 0, .digL = f == 120, .digR = f == 160, .use = f == 180 };
         net_poll(guest);
         net_send_input(guest, &mine, DT);
         bool fresh = net_recv_state(guest, &seen);
@@ -421,6 +513,8 @@ static void TestNetwork(void) {
 
     bool same = seen.level == g.level && memcmp(seen.tile, g.tile, sizeof g.tile) == 0 && memcmp(seen.gold, g.gold, sizeof g.gold) == 0 &&
                 seen.time == g.time && seen.rng == g.rng && seen.score == g.score && seen.lives == g.lives && seen.state == g.state &&
+                memcmp(seen.item, g.item, sizeof g.item) == 0 && memcmp(seen.built, g.built, sizeof g.built) == 0 &&
+                seen.players[1].wood == g.players[1].wood && seen.players[1].drills == g.players[1].drills && seen.players[1].act == g.players[1].act &&
                 seen.goldLeft == g.goldLeft && seen.numGuards == g.numGuards && seen.numPlayers == g.numPlayers;
     int holes = 0;
     for (int y = 0; y < ROWS; y++)
@@ -438,6 +532,11 @@ static void TestNetwork(void) {
         same &= seen.guards[i].trapped == g.guards[i].trapped && seen.guards[i].hasGold == g.guards[i].hasGold &&
                 fabsf(seen.guards[i].trapTime - g.guards[i].trapTime) < 0.001f;
     CHECK(same, "the guest's copy of the game should match the host's");
+    int built = 0, items = 0;
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++) { built += seen.built[y][x]; items += seen.item[y][x] != ITEM_NONE; }
+    CHECK(built == 1 && g.players[1].wood == 1 && (sfx & SFX_BUILD), "the guest's ladder should be built on the host and shown to the guest (built %d)", built);
+    CHECK(items == 1 && seen.players[0].wood == WOOD_PIECES && (sfx & SFX_PICK), "the guest should see the host pick up the wood it walks over (tools still lying %d)", items);
     CHECK(holes > 0 && (sfx & SFX_DIG), "the guest's digging should reach the host, and the sound of it come back (holes %d)", holes);
 
     net_close(guest);
@@ -463,6 +562,7 @@ int selftest(void) {
     TestStoats();
     TestLives();
     TestSoak();
+    TestTools();
     TestTwoDiggers();
     TestNetwork();
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);

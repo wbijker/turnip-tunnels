@@ -27,6 +27,7 @@ Needs a C compiler, `make` and `git`. Tested on macOS; the Makefile also has Lin
 | Arrows or `W` `A` `S` `D` | D-pad or left stick | Walk, climb roots, swing along vines. Down lets go of a vine |
 | `Z` or `Q` | Left shoulder or X | Dig the earth below and to the left |
 | `X` or `E` | Right shoulder or B | Dig the earth below and to the right |
+| Space | Y | Build a piece of ladder where you stand (needs wood) |
 | `R` | Back | Stuck? Restart the level, at the cost of a life |
 | `P` | Start | Pause |
 | `M` | | Sound on or off |
@@ -42,6 +43,14 @@ Needs a C compiler, `make` and `git`. Tested on macOS; the Makefile also has Lin
 - You dig the earth diagonally below you, never straight down, and only earth with nothing on
   it. Rock cannot be dug.
 - A hole fills in again after nine seconds. Be out of it by then.
+- Tools lie about on each level; walk over one to pick it up. The TOOLS panel shows what you carry.
+  - A **drill** lets the dig keys go through rock as well as earth. It takes longer than digging,
+    the hole closes again like any other, and the drill is worn out after three holes. The rock
+    floor at the bottom of a level is the one place you cannot otherwise trap a stoat.
+  - A bundle of **wood** makes three pieces of ladder. Each goes up on the open tile you stand
+    in; climb it and build the next from its top. Built ladders stay until the level restarts,
+    and the stoats climb them too.
+  - Tools are lost with a life and at the end of a level.
 - A stoat's touch costs a life. Stoats do not see open holes, so they walk into them and get
   stuck. You can cross on a stuck stoat's head. If the hole closes on it, it is buried and comes
   back at the top of the screen; otherwise it climbs out after a few seconds.
@@ -58,7 +67,8 @@ it for both. Stoats go for whichever digger is nearer. The second digger wears a
 Two-player games do not count towards the best score.
 
 **At one keyboard** (`2` on the menu, or `./tunnels --two`): the first digger has `W` `A` `S` `D`
-with `Q` and `E` to dig, the second the arrows with `,` and `.` to dig. A gamepad plays the second
+with `Q` and `E` to dig and `C` to build, the second the arrows with `,` and `.` to dig and `/` to
+build. Each digger carries its own tools. A gamepad plays the second
 digger; with two gamepads, the first pad plays the first.
 
 **Over the local network**: one chooses **host a network game** (`3`) and waits; the other
@@ -90,5 +100,5 @@ and Linux only.
 | `src/sound.c` | Sounds, synthesised at start-up (no audio files) |
 | `src/selftest.c` | Headless tests of the rules, that every level can be finished, and a host and guest over loopback |
 
-Levels are plain text in `src/levels.c` (the legend is at the top of the file); add one and
+Levels are plain text in `src/levels.c` (the legend is at the top of the file, including `D` for a drill and `W` for wood); add one and
 `make test` checks it can be finished. `./tunnels --shot name.png [level] [frames]` saves a picture.

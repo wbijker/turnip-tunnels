@@ -34,7 +34,8 @@ int game_tile(const Game *g, int x, int y, bool plan) {
     if (x < 0 || x >= COLS || y >= ROWS) return T_ROCK;
     if (y < 0) return T_EMPTY;
     int t = g->tile[y][x];
-    if (t == T_EARTH && g->hole[y][x] > 0 && !plan) return T_EMPTY;
+    if ((t == T_EARTH || t == T_ROCK) && g->hole[y][x] > 0 && !plan) return T_EMPTY;
+    if (t == T_EMPTY && g->built[y][x]) return T_ROOT;
     if (t == T_HIDDEN) return g->revealed ? T_ROOT : T_EMPTY;
     return t;
 }
@@ -98,7 +99,7 @@ static void PlaceSecond(Game *g) {
     for (int d = 1; d < COLS; d++)
         for (int s = 1; s >= -1; s -= 2) {
             int x = a->x + s * d;
-            if (x < 0 || x >= COLS || g->tile[a->y][x] != T_EMPTY || g->gold[a->y][x] || !game_supported(g, x, a->y, false, NULL)) continue;
+            if (x < 0 || x >= COLS || g->tile[a->y][x] != T_EMPTY || g->gold[a->y][x] || g->item[a->y][x] || !game_supported(g, x, a->y, false, NULL)) continue;
             bool clear = true;
             for (int k = 1; k < d; k++) clear &= !Solid(g->tile[a->y][a->x + s * k]);
             for (int i = 0; i < g->numGuards; i++) clear &= !(g->guards[i].b.x == x && g->guards[i].b.y == a->y);
@@ -135,6 +136,8 @@ void game_load(Game *g, const char *const rows[ROWS]) {
             case '-': t = T_VINE; break;
             case '^': t = T_HIDDEN; break;
             case '$': g->gold[y][x] = true; g->goldLeft++; break;
+            case 'D': g->item[y][x] = ITEM_DRILL; break;
+            case 'W': g->item[y][x] = ITEM_WOOD; break;
             case 'P': g->players[0].b.x = x; g->players[0].b.y = y; break;
             case 'G':
                 if (g->numGuards < MAX_GUARDS) {
@@ -174,14 +177,30 @@ static bool TryDig(Game *g, Digger *d, int dir) {
     Body *b = &d->b;
     int tx = b->x + dir, ty = b->y + 1;
     if (tx < 0 || tx >= COLS || ty >= ROWS) return false;
-    if (g->tile[ty][tx] != T_EARTH || g->hole[ty][tx] > 0) return false;
-    /* the earth must have nothing on it: no root, vine, turnip or more earth */
-    if (game_tile(g, tx, b->y, false) != T_EMPTY || g->gold[b->y][tx]) return false;
+    bool drill = g->tile[ty][tx] == T_ROCK && d->drills > 0;       /* rock gives way only to a drill */
+    if ((g->tile[ty][tx] != T_EARTH && !drill) || g->hole[ty][tx] > 0) return false;
+    /* the ground must have nothing on it: no root, vine, turnip, tool or more ground */
+    if (game_tile(g, tx, b->y, false) != T_EMPTY || g->gold[b->y][tx] || g->item[b->y][tx]) return false;
     g->hole[ty][tx] = HOLE_TIME;
-    d->digBusy = DIG_TIME;
+    d->digBusy = drill ? DRILL_TIME : DIG_TIME;
+    d->act = drill ? ACT_DRILL : ACT_DIG;
     d->digDir = dir;
     b->face = dir;
-    g->sfx |= SFX_DIG;
+    if (drill) d->drills--;
+    g->sfx |= drill ? SFX_DRILL : SFX_DIG;
+    return true;
+}
+
+/* A piece of ladder goes up on the tile he stands in, if it is open air: from it he can climb to
+   the tile above, and from the top of it put up the next. The stoats can use it too. */
+static bool TryBuild(Game *g, Digger *d) {
+    Body *b = &d->b;
+    if (d->wood <= 0 || b->y < 0 || g->tile[b->y][b->x] != T_EMPTY || g->built[b->y][b->x]) return false;
+    g->built[b->y][b->x] = true;
+    d->wood--;
+    d->digBusy = BUILD_TIME;
+    d->act = ACT_BUILD;
+    g->sfx |= SFX_BUILD;
     return true;
 }
 
@@ -200,6 +219,10 @@ static void PlayerDecide(Game *g, Digger *d, const Input *in) {
         int dir = d->digWant;
         d->digWant = 0;
         if (TryDig(g, d, dir)) return;
+    }
+    if (d->useWantTime > 0) {
+        d->useWantTime = 0;
+        if (TryBuild(g, d)) return;
     }
     int here = game_tile(g, b->x, b->y, false);
     if (in->dy < 0) {
@@ -231,6 +254,12 @@ static void PlayerArrive(Game *g, Digger *d) {
         g->sfx |= SFX_CLEAR;
         return;
     }
+    if (g->item[b->y][b->x]) {          /* a tool: what is left of one already carried is kept */
+        if (g->item[b->y][b->x] == ITEM_DRILL) d->drills += DRILL_HOLES;
+        else d->wood += WOOD_PIECES;
+        g->item[b->y][b->x] = ITEM_NONE;
+        g->sfx |= SFX_PICK;
+    }
     if (g->gold[b->y][b->x]) {
         g->gold[b->y][b->x] = false;
         g->score += 100;
@@ -250,6 +279,8 @@ static void UpdatePlayer(Game *g, Digger *d, const Input *in, float dt) {
     if (in->digR) { d->digWant = 1; d->digWantTime = 0.3f; }
     if (d->digWantTime > 0) d->digWantTime -= dt;
     else d->digWant = 0;
+    if (in->use) d->useWantTime = 0.3f;
+    else if (d->useWantTime > 0) d->useWantTime -= dt;
     if (d->digBusy > 0) {
         d->digBusy -= dt;
         return;
@@ -388,7 +419,7 @@ static void GuardArrive(Game *g, Guard *gd) {
     b->dx = b->dy = 0;
     b->t = 0;
     int x = b->x, y = b->y;
-    if (g->tile[y][x] == T_EARTH && g->hole[y][x] > 0) {    /* into a hole: stuck, and the turnip pops out */
+    if (g->hole[y][x] > 0) {            /* into a hole: stuck, and the turnip pops out */
         gd->trapped = true;
         gd->trapTime = TRAP_TIME;
         b->falling = false;

@@ -69,10 +69,10 @@ static void NoteScore(void) {            /* only games played alone count */
 
 /* ---------- controls ----------
    Alone, or on one end of a network game, every key and the gamepad work the one digger: arrows
-   or WASD to move, Z/Q and X/E to dig left and right, R to restart the level; D-pad or left
-   stick, shoulder buttons or X/B to dig, Back to restart.
-   Two at one keyboard split it: the first digger has WASD with Q and E, the second the arrows
-   with comma and full stop. One gamepad goes to the second digger, so one can sit back; with two,
+   or WASD to move, Z/Q and X/E to dig left and right, Space to build, R to restart the level;
+   D-pad or left stick, shoulder buttons or X/B to dig, Y to build, Back to restart.
+   Two at one keyboard split it: the first digger has WASD with Q and E, and C or left Shift to
+   build; the second the arrows with comma and full stop, and slash or right Shift to build. One gamepad goes to the second digger, so one can sit back; with two,
    the first pad is the first digger's. */
 enum { KEYS_ALL, KEYS_LEFT, KEYS_RIGHT };
 static bool PadDown(int pad, int button) { return pad >= 0 && IsGamepadAvailable(pad) && IsGamepadButtonDown(pad, button); }
@@ -92,6 +92,8 @@ static Input ReadInput(int keys, int pad) {
               PadPressed(pad, GAMEPAD_BUTTON_LEFT_TRIGGER_1) || PadPressed(pad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT);
     in.digR = (all && IsKeyPressed(KEY_X)) || (l && IsKeyPressed(KEY_E)) || (r && IsKeyPressed(KEY_PERIOD)) ||
               PadPressed(pad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1) || PadPressed(pad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
+    in.use = (all && IsKeyPressed(KEY_SPACE)) || (l && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_LEFT_SHIFT))) ||
+             (r && (IsKeyPressed(KEY_SLASH) || IsKeyPressed(KEY_RIGHT_SHIFT))) || PadPressed(pad, GAMEPAD_BUTTON_RIGHT_FACE_UP);
     in.giveUp = IsKeyPressed(KEY_R) || PadPressed(pad, GAMEPAD_BUTTON_MIDDLE_LEFT);
     return in;
 }
@@ -251,9 +253,9 @@ int main(int argc, char **argv) {
         sound_frame(&game);
         game.sfx = 0;
 
-        const char *keys = "Arrows / WASD move     Z X dig left, right     R restart level (costs a life)     P pause     M sound     F full screen     Esc menu";
-        if (role == PAIR) keys = "1: WASD move, Q E dig     2: arrows move, comma and full stop dig     R restart level (costs a life)     P pause     M sound     Esc menu";
-        if (role == HOST || role == GUEST) keys = "Arrows / WASD move     Z X dig left, right     R restart level (costs a life)     M sound     F full screen     Esc leave the game";
+        const char *keys = "Arrows / WASD move     Z X dig or drill     Space build ladder     R restart level (costs a life)     P pause     M sound     F full screen     Esc menu";
+        if (role == PAIR) keys = "1: WASD move, Q E dig or drill, C build     2: arrows move, comma and full stop dig or drill, slash build     R restart level     P pause     Esc menu";
+        if (role == HOST || role == GUEST) keys = "Arrows / WASD move     Z X dig or drill     Space build ladder     R restart level (costs a life)     M sound     F full screen     Esc leave the game";
         Camera2D cam = FitCamera();
         BeginDrawing();
         ClearBackground(BLACK);
