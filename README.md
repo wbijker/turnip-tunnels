@@ -42,7 +42,6 @@ Needs a C compiler, `make` and `git`. Tested on macOS; the Makefile also has Lin
 - You dig the earth diagonally below you, never straight down, and only earth with nothing on
   it. Rock cannot be dug.
 - A hole fills in again after nine seconds. Be out of it by then.
-- Some earth is loose: it looks sound, and you fall straight through.
 - A stoat's touch costs a life. Stoats do not see open holes, so they walk into them and get
   stuck. You can cross on a stuck stoat's head. If the hole closes on it, it is buried and comes
   back at the top of the screen; otherwise it climbs out after a few seconds.

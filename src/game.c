@@ -36,7 +36,6 @@ int game_tile(const Game *g, int x, int y, bool plan) {
     int t = g->tile[y][x];
     if (t == T_EARTH && g->hole[y][x] > 0 && !plan) return T_EMPTY;
     if (t == T_HIDDEN) return g->revealed ? T_ROOT : T_EMPTY;
-    if (t == T_LOOSE) return T_EMPTY;
     return t;
 }
 
@@ -134,7 +133,6 @@ void game_load(Game *g, const char *const rows[ROWS]) {
             case '@': t = T_ROCK; break;
             case 'H': t = T_ROOT; break;
             case '-': t = T_VINE; break;
-            case '%': t = T_LOOSE; break;
             case '^': t = T_HIDDEN; break;
             case '$': g->gold[y][x] = true; g->goldLeft++; break;
             case 'P': g->players[0].b.x = x; g->players[0].b.y = y; break;

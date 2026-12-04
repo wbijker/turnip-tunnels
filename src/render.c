@@ -48,7 +48,7 @@ static void Centered(const char *text, int cx, int y, int size, Color c) {
 static bool LooksSolid(const Game *g, int x, int y) {
     if (y < 0 || x < 0 || x >= COLS) return false;
     int t = g->tile[y][x];
-    return t == T_EARTH || t == T_ROCK || t == T_LOOSE;
+    return t == T_EARTH || t == T_ROCK;
 }
 
 /* A height from 0 to `range` for one 4-pixel column of the world, eased against its neighbours so
@@ -59,7 +59,6 @@ static int Wobble(int col, int row, int k, int range) {
     return (int)((a + 2 * b + c) * (range + 1) / 4000);
 }
 
-/* Loose earth is drawn by this same routine, so nothing gives it away. */
 static void DrawEarth(const Game *g, int tx, int ty) {
     int px = tx * TILE, py = ty * TILE;
     bool open = ty + 1 < ROWS && !LooksSolid(g, tx, ty + 1);       /* nothing underneath: a ragged underside */
@@ -110,6 +109,53 @@ static void DrawEarth(const Game *g, int tx, int ty) {
             DrawLineEx((Vector2){ fx, py + 1 }, (Vector2){ fx, py - 5 }, 1.5f, C_GRASS_DK);
             DrawCircleV((Vector2){ fx, py - 6 }, 2, (h >> 10) % 2 ? C_FLOWER : WHITE);
         }
+    }
+}
+
+/* A dug hole, with `left` seconds to go. The earth breaks away a strip at a time rather than
+   sinking as one slab, each strip starting when it likes; in its last moments the hole fills
+   again from the bottom, heaped unevenly. The walls left standing are ragged. */
+static void DrawHole(int tx, int ty, float left) {
+    int px = tx * TILE, py = ty * TILE;
+    float opening = (HOLE_TIME - left) / DIG_TIME, closing = 1 - left / 1.5f;
+    for (int i = 0; i < TILE / 4; i++) {
+        int col = tx * (TILE / 4) + i;
+        float late = (Hash(col, ty, 60) % 100) / 100.0f * 0.5f;         /* how long this strip holds out */
+        float f = 1 - (opening - late) / 0.5f;
+        if (f > 1) f = 1;
+        int hgt = (int)(f * f * TILE);
+        if (opening < 1 && f > 0 && hgt > 0) {
+            DrawRectangle(px + i * 4, py + TILE - hgt, 4, hgt, C_EARTH);
+            if (f > 0.75f) DrawRectangle(px + i * 4, py + TILE - hgt, 4, hgt < 4 ? hgt : 4, C_GRASS);     /* its turf goes down with it */
+            else DrawRectangle(px + i * 4, py + TILE - hgt, 4, hgt < 2 ? hgt : 2, C_EARTH_LT);
+        }
+        if (closing > 0) {
+            int heap = (int)(closing * (TILE + 6)) - 6 + Wobble(col, ty, 61, 6);
+            if (heap > TILE) heap = TILE;
+            if (heap > 0) {
+                DrawRectangle(px + i * 4, py + TILE - heap, 4, heap, C_EARTH_DK);
+                DrawRectangle(px + i * 4, py + TILE - heap, 4, heap < 2 ? heap : 2, C_EARTH);
+            }
+        }
+    }
+    for (int j = 0; j < TILE / 4; j++) {
+        DrawRectangle(px, py + j * 4, 1 + Wobble(j, tx * 31 + ty, 62, 4), 4, C_EARTH_DK);
+        int w = 1 + Wobble(j, tx * 31 + ty, 63, 4);
+        DrawRectangle(px + TILE - w, py + j * 4, w, 4, C_EARTH_DK);
+    }
+}
+
+/* Soil thrown up as a hole is dug, `age` seconds ago: clods that rise, spread and drop back. */
+#define CLOD_TIME 0.55f
+static void DrawClods(int tx, int ty, float age) {
+    float t = age - DIG_TIME * 0.45f;           /* they leave as the spade goes in */
+    if (t < 0) return;
+    for (int k = 0; k < 8; k++) {
+        unsigned h = Hash(tx, ty, 70 + k);
+        float vx = (int)(h % 141) - 70, vy = -70 - (float)((h >> 8) % 90), size = 1.5f + (h >> 16) % 3 * 0.8f;
+        float x = tx * TILE + 20 + (int)((h >> 20) % 21) - 10 + vx * t, y = ty * TILE + 4 + vy * t + 340 * t * t;
+        float fade = 1 - t / (CLOD_TIME - DIG_TIME * 0.45f);
+        DrawCircleV((Vector2){ x, y }, size * (0.5f + 0.5f * fade), Fade(k % 4 == 0 ? C_GRASS : k % 2 ? C_EARTH_LT : C_EARTH, fade < 0 ? 0 : fade));
     }
 }
 
@@ -177,8 +223,9 @@ static void Boot(Vector2 foot, int face, Color c) {
 
 /* The digger: a man in a hard hat. `anim` counts tiles travelled; walking, one cycle of the legs
    covers WALK_CYCLE_PX of ground. `run` is 0 standing still and 1 at full stride, so he eases in
-   and out of the run. The second digger (`who` 1) wears an orange shirt. */
-static void DrawMan(float x, float y, int face, float anim, float run, int pose, float alpha, int who) {
+   and out of the run. `dig` is how far through a dig he is, 0 to 1. The second digger (`who` 1)
+   wears an orange shirt. */
+static void DrawMan(float x, float y, int face, float anim, float run, int pose, float dig, float alpha, int who) {
     Color skin = Fade(C_SKIN, alpha), shirt = Fade(who ? C_SHIRT_2 : C_SHIRT, alpha), legs = Fade(C_TROUSERS, alpha), boot = Fade(C_BOOT, alpha);
     Color hat = Fade(C_HELMET, alpha), ink = Fade(C_INK, alpha);
     float ph = anim * 2 * PI;
@@ -189,7 +236,26 @@ static void DrawMan(float x, float y, int face, float anim, float run, int pose,
     float bob = 0, lean = 0, drop = 0;
     if (pose == POSE_WALK) { bob = -fabsf(s) * 1.6f * run; lean = face * 1.6f * run; }
     if (pose == POSE_HANG) drop = 4;
-    if (pose == POSE_DIG) lean = face * 2.5f;
+    Vector2 grip = { 0 }, tip = { 0 }, along = { 0 };       /* the spade: top of the handle, point of the blade, and the way it points */
+    if (pose == POSE_DIG) {
+        /* Three beats: the spade is lifted, driven into the earth diagonally below, and levered
+           back with the soil on it. Each row is where the handle's top and the blade's point are,
+           forwards and down from the middle of his tile. */
+        static const float KEY[4][4] = { { 6, 15, 18, 35 }, { 2, 8, 15, 28 }, { 10, 20, 23, 44 }, { 5, 21, 24, 36 } };
+        float at = dig < 0.25f ? dig * 4 : dig < 0.5f ? 1 + (dig - 0.25f) * 4 : 2 + (dig - 0.5f) * 2;
+        int k = at >= 3 ? 2 : (int)at;
+        float f = at - k;
+        f = k == 1 ? f * f : f * f * (3 - 2 * f);           /* the drive gathers speed; the lift and the lever ease */
+        float v[4];
+        for (int i = 0; i < 4; i++) v[i] = KEY[k][i] + (KEY[k + 1][i] - KEY[k][i]) * f;
+        grip = (Vector2){ cx + face * v[0], y + v[1] };
+        tip = (Vector2){ cx + face * v[2], y + v[3] };
+        float len = hypotf(tip.x - grip.x, tip.y - grip.y);
+        along = (Vector2){ (tip.x - grip.x) / len, (tip.y - grip.y) / len };
+        float drive = k == 0 ? 0 : k == 1 ? f : 1 - 0.5f * f;       /* how far his weight is on it */
+        lean = face * (1 + 4 * drive);
+        drop = 2 * drive;
+    }
     Vector2 hip = { cx, y + 23 + bob + drop };
     Vector2 neck = { cx + lean, y + 13 + bob + drop };
     Vector2 head = { cx + lean * 1.4f, y + 7.5f + bob + drop };
@@ -219,16 +285,36 @@ static void DrawMan(float x, float y, int face, float anim, float run, int pose,
             float kick = sgn * 0.45f + 0.15f * sinf(ph * 3 + side);
             foot = Limb(hip, kick, 7, kick * 0.6f, 8, 1, 5.2f, legs, legs);
             Limb((Vector2){ neck.x + sgn * 3, neck.y + 2 }, sgn * 2.3f, 5.5f, sgn * 2.8f, 5.5f, 1, 4.0f, shirt, skin);
-        } else {                            /* digging: feet planted, both hands on the spade */
-            foot = Limb(hip, sgn * 0.35f, 7, sgn * 0.25f, 8, face, 5.2f, legs, legs);
-            Limb((Vector2){ neck.x, neck.y + 2 }, 0.5f + side * 0.3f, 5.5f, 1.0f + side * 0.2f, 5.5f, face, 4.0f, shirt, skin);
+        } else {                            /* digging: feet planted and knees giving, one hand on top of the handle, one down it */
+            Vector2 knee = { hip.x + sgn * 3.5f + face * 1.5f, y + 31 + drop * 0.5f };
+            foot = (Vector2){ cx + sgn * 5, y + 38 };
+            DrawLineEx(hip, knee, 5.2f, legs);
+            DrawCircleV(knee, 2.6f, legs);
+            DrawLineEx(knee, foot, 5.2f, legs);
+            Vector2 sh = { neck.x, neck.y + 2 };
+            Vector2 hand = { grip.x + along.x * side * 7, grip.y + along.y * side * 7 };
+            Vector2 elbow = { (sh.x + hand.x) / 2 - face * 1.5f, (sh.y + hand.y) / 2 + 2.5f };
+            DrawLineEx(sh, elbow, 4.0f, shirt);
+            DrawCircleV(elbow, 2.0f, shirt);
+            DrawLineEx(elbow, hand, 4.0f, skin);
         }
         Boot(foot, back || pose == POSE_FALL ? (int)sgn : face, boot);
     }
-    if (pose == POSE_DIG) {             /* the spade goes into the earth diagonally below */
-        Vector2 top = { cx + face * 8, y + 18 }, tip = { cx + face * 21, y + 40 };
-        DrawLineEx(top, tip, 2.6f, Fade(C_ROOT, alpha));
-        DrawTriangle((Vector2){ tip.x - face * 4, tip.y - 2 }, (Vector2){ tip.x + face * 3, tip.y + 7 }, (Vector2){ tip.x + face * 5, tip.y - 3 }, Fade(C_ROCK_LT, alpha));
+    if (pose == POSE_DIG) {             /* the spade: a shaft, a steel blade in line with it, and his hands over the shaft */
+        Vector2 neckOf = { tip.x - along.x * 9, tip.y - along.y * 9 }, across = { -along.y * 3.6f, along.x * 3.6f };
+        Vector2 a = { neckOf.x + across.x, neckOf.y + across.y }, b = { neckOf.x - across.x, neckOf.y - across.y };
+        Vector2 c = { a.x + along.x * 5, a.y + along.y * 5 }, d = { b.x + along.x * 5, b.y + along.y * 5 };
+        DrawLineEx(grip, neckOf, 2.6f, Fade(C_ROOT, alpha));
+        DrawLineEx((Vector2){ grip.x - across.x * 0.7f, grip.y - across.y * 0.7f }, (Vector2){ grip.x + across.x * 0.7f, grip.y + across.y * 0.7f }, 2.6f, Fade(C_ROOT, alpha));
+        Color steel = Fade(C_ROCK_LT, alpha);
+        DrawTriangle(a, b, c, steel);
+        DrawTriangle(b, d, c, steel);
+        DrawTriangle(c, d, tip, steel);
+        if (dig > 0.5f) {               /* soil on the blade as it comes back up */
+            DrawCircleV((Vector2){ neckOf.x + along.x * 4, neckOf.y + along.y * 4 - 2 }, 3.4f, Fade(C_EARTH, alpha));
+            DrawCircleV((Vector2){ neckOf.x + along.x * 1 - face, neckOf.y + along.y * 1 - 3 }, 2.2f, Fade(C_EARTH_DK, alpha));
+        }
+        for (int side = 0; side < 2; side++) DrawCircleV((Vector2){ grip.x + along.x * side * 7, grip.y + along.y * side * 7 }, 2.2f, skin);
     }
 
     /* head and hard hat with a lamp */
@@ -282,7 +368,7 @@ void render_poses(void) {
         float x = 4 + (i % 8) * 39, y = 8 + (i / 8) * 80;
         DrawRectangle((int)x, (int)y + 40, 36, 3, C_GRASS);
         float anim = i < 8 ? i / 16.0f : i * 0.27f;
-        DrawMan(x, y, i == 15 ? -1 : 1, anim, i == 8 ? 0 : 1, poses[i], 1, 0);
+        DrawMan(x, y, 1, anim, i == 8 ? 0 : 1, poses[i], i == 14 ? 0.25f : 0.6f, 1, 0);
     }
     rlPopMatrix();
 }
@@ -306,20 +392,9 @@ void render_world(const Game *g, bool banners, int me) {
             int px = x * TILE, py = y * TILE;
             switch (g->tile[y][x]) {
             case T_EARTH:
-                if (g->hole[y][x] > 0) {
-                    /* a hole crumbles open, then fills from the bottom in its last moments */
-                    float opening = 1 - (HOLE_TIME - g->hole[y][x]) / DIG_TIME;
-                    float closing = 1 - g->hole[y][x] / 1.5f;
-                    float f = opening > closing ? opening : closing;
-                    if (f > 0) {
-                        int hgt = (int)(f * TILE);
-                        DrawRectangle(px, py + TILE - hgt, TILE, hgt, closing > 0 ? C_EARTH_DK : C_EARTH);
-                    }
-                    DrawRectangle(px, py, 3, TILE, C_EARTH_DK);
-                    DrawRectangle(px + TILE - 3, py, 3, TILE, C_EARTH_DK);
-                } else DrawEarth(g, x, y);
+                if (g->hole[y][x] > 0) DrawHole(x, y, g->hole[y][x]);
+                else DrawEarth(g, x, y);
                 break;
-            case T_LOOSE: DrawEarth(g, x, y); break;
             case T_ROCK: DrawRock(x, y); break;
             case T_ROOT: DrawLadder(x, y, C_ROOT); break;
             case T_VINE: DrawVine(x, y); break;
@@ -331,6 +406,9 @@ void render_world(const Game *g, bool banners, int me) {
                 break;
             }
         }
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++)
+            if (g->tile[y][x] == T_EARTH && g->hole[y][x] > HOLE_TIME - CLOD_TIME) DrawClods(x, y, HOLE_TIME - g->hole[y][x]);
     for (int y = 0; y < ROWS; y++)
         for (int x = 0; x < COLS; x++)
             if (g->gold[y][x]) DrawTurnip(x * TILE + TILE / 2, y * TILE + 25, 1);
@@ -350,7 +428,7 @@ void render_world(const Game *g, bool banners, int me) {
         if (g->state == ST_OVER) continue;
         if (g->state == ST_DEAD && (g->deadWho >> i & 1)) {
             float k = g->stateTime / 1.6f;
-            if ((int)(g->stateTime * 14) % 2 == 0) DrawMan(x, y, p->face, g->time * 2, 0, POSE_FALL, 1 - k, i);
+            if ((int)(g->stateTime * 14) % 2 == 0) DrawMan(x, y, p->face, g->time * 2, 0, POSE_FALL, 0, 1 - k, i);
             for (int s = 0; s < 6; s++) {   /* a puff of soil */
                 float a = s * PI / 3 + 0.4f;
                 DrawCircleV((Vector2){ x + 20 + cosf(a) * 46 * k, y + 20 + sinf(a) * 46 * k }, 4 * (1 - k), C_EARTH_LT);
@@ -358,7 +436,7 @@ void render_world(const Game *g, bool banners, int me) {
             continue;
         }
         int pose = d->digBusy > 0 ? POSE_DIG : PoseOf(g, p);
-        DrawMan(x, y, pose == POSE_DIG ? d->digDir : p->face, p->anim, p->run, pose, 1, i);
+        DrawMan(x, y, pose == POSE_DIG ? d->digDir : p->face, p->anim, p->run, pose, 1 - d->digBusy / DIG_TIME, 1, i);
         /* before the level starts, a word over each head says whose digger is whose */
         if (banners && g->state == ST_READY && g->numPlayers > 1) {
             const char *tag = me < 0 ? (i ? "2" : "1") : i == me ? "YOU" : "";
@@ -497,7 +575,7 @@ void render_icon(const char *path) {
     rlPushMatrix();
     rlTranslatef(230, 300, 0);
     rlScalef(10, 10, 1);
-    DrawMan(0, 0, 1, 0.07f, 1, POSE_WALK, 1, 0);
+    DrawMan(0, 0, 1, 0.07f, 1, POSE_WALK, 0, 1, 0);
     rlPopMatrix();
     DrawTurnip(700, 570, 9);
     EndTextureMode();

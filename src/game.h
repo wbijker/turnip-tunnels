@@ -28,7 +28,6 @@ enum {
     T_ROCK,                     /* solid, cannot */
     T_ROOT,                     /* ladder */
     T_VINE,                     /* bar to hang from */
-    T_LOOSE,                    /* looks like earth, holds nothing up */
     T_HIDDEN,                   /* the way out: a ladder once every turnip is collected */
 };
 

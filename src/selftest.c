@@ -94,7 +94,7 @@ static void TestLevels(void) {
             if (strlen(lv->rows[y]) != COLS) { CHECK(false, "level %d row %d is %d wide, not %d", l + 1, y, (int)strlen(lv->rows[y]), COLS); ok = false; continue; }
             for (int x = 0; x < COLS; x++) {
                 char c = lv->rows[y][x];
-                CHECK(strchr(".#@H-%^$PG", c) != NULL, "level %d has an unknown tile '%c'", l + 1, c);
+                CHECK(strchr(".#@H-^$PG", c) != NULL, "level %d has an unknown tile '%c'", l + 1, c);
                 players += c == 'P';
                 guards += c == 'G';
                 golds += c == '$';
@@ -177,7 +177,7 @@ static void TestDigging(void) {
     CHECK(g.players[0].b.y == 14, "the digger did not drop through a dug floor (row %d)", g.players[0].b.y);
 }
 
-static void TestVineAndLooseEarth(void) {
+static void TestVineAndEarth(void) {
     Blank(5, 5);
     for (int c = 5; c <= 9; c++) g.tile[5][c] = T_VINE;
     Run(NONE, 1);
@@ -189,13 +189,10 @@ static void TestVineAndLooseEarth(void) {
     Run(NONE, 2);
     CHECK(g.players[0].b.y == 14, "pressing down did not let go of the vine");
 
-    Blank(5, 9);
+    Blank(5, 9);                        /* earth is always what it looks like: nothing falls through it */
     Floor(10, T_EARTH);
-    g.tile[10][7] = T_LOOSE;
-    Run(RIGHT, 0.2f);
-    CHECK(g.players[0].b.y == 9, "the digger fell through sound earth");
     Run(RIGHT, 2);
-    CHECK(g.players[0].b.y == 14, "loose earth held the digger up (row %d)", g.players[0].b.y);
+    CHECK(g.players[0].b.y == 9, "the digger fell through sound earth");
 }
 
 static void TestWayOut(void) {
@@ -461,7 +458,7 @@ int selftest(void) {
     TestLevels();
     TestFalling();
     TestDigging();
-    TestVineAndLooseEarth();
+    TestVineAndEarth();
     TestWayOut();
     TestStoats();
     TestLives();

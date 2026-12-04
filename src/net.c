@@ -34,7 +34,7 @@
 #define GAME_PORT   47810               /* TCP: the game itself */
 #define FIND_PORT   47811               /* UDP: hosts announcing themselves */
 #define MAGIC       0x31504E54u         /* "TNP1" */
-#define VERSION     1                   /* of the packed state below: change it when that changes */
+#define VERSION     2                   /* of the packed state below: change it when that changes */
 #define BUF_SIZE    (16 * 1024)
 #define MAX_FOUND   6
 #define HISTORY     64                  /* how many of its own frames a guest can play again */
